@@ -1,5 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
+const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
+axios.defaults.baseURL = API_URL;
+
 import './App.css';
 import fuegoWallImg from './images/fuego stove image.jpg';
 
@@ -169,7 +172,7 @@ function App() {
   const handleLogin = async (username, password) => {
     setLoginError('');
     try {
-      const res = await axios.post('http://localhost:5000/api/auth/login', { username, password });
+      const res = await axios.post('/api/auth/login', { username, password });
       sessionStorage.setItem('fuego-token', res.data.token);
       sessionStorage.setItem('fuego-user', JSON.stringify(res.data.user));
       axios.defaults.headers.common.Authorization = `Bearer ${res.data.token}`;
@@ -189,7 +192,7 @@ function App() {
     setErrorMsg('');
     setMessage('');
     try {
-      const res = await axios.post(`http://localhost:5000/api/users/${userId}/photo`, formData);
+      const res = await axios.post(`/api/users/${userId}/photo`, formData);
       setUsers((current) => current.map((listedUser) => (
         listedUser.id === userId
           ? { ...listedUser, profile_photo_url: res.data.profile_photo_url }
@@ -261,7 +264,7 @@ function App() {
   useEffect(() => {
     if (!sharedReceiptToken) return undefined;
     let active = true;
-    axios.get(`http://localhost:5000/api/public/receipts/${encodeURIComponent(sharedReceiptToken)}`)
+    axios.get(`/api/public/receipts/${encodeURIComponent(sharedReceiptToken)}`)
       .then((response) => {
         if (active) setSharedReceipt(response.data);
       })
@@ -304,7 +307,7 @@ function App() {
 
   const createReceiptShareLink = async (receipt) => {
     try {
-      const response = await axios.post(`http://localhost:5000/api/quotations/${encodeURIComponent(receipt.id)}/share`);
+      const response = await axios.post(`/api/quotations/${encodeURIComponent(receipt.id)}/share`);
       return `${window.location.origin}${window.location.pathname}#receipt=${response.data.token}`;
     } catch (error) {
       const message = error.response?.data?.error || 'Could not create receipt share link.';
@@ -399,8 +402,8 @@ function App() {
   const loadData = (showLoading = false) => {
     if (showLoading) setLoading(true);
     Promise.all([
-      axios.get(`http://localhost:5000/api/inventory/opening-stock?branch_id=${branchId}&date=${date}`),
-      axios.get(`http://localhost:5000/api/transactions?branch_id=${branchId}&date=${date}`)
+      axios.get(`/api/inventory/opening-stock?branch_id=${branchId}&date=${date}`),
+      axios.get(`/api/transactions?branch_id=${branchId}&date=${date}`)
     ])
       .then(([invRes, txRes]) => {
         const draftKey = `fuego-inventory-draft:${branchId}:${date}`;
@@ -456,7 +459,7 @@ function App() {
   const loadDayClose = async () => {
     setDayCloseLoading(true);
     try {
-      const response = await axios.get(`http://localhost:5000/api/day-close?branch_id=${branchId}&date=${date}`);
+      const response = await axios.get(`/api/day-close?branch_id=${branchId}&date=${date}`);
       setDayClose(response.data);
       setCountedCash(response.data.counted_cash ?? '');
     } catch (error) {
@@ -470,7 +473,7 @@ function App() {
     if (user?.role !== 'admin') return;
     setBranchSalesLoading(true);
     try {
-      const response = await axios.get(`http://localhost:5000/api/analytics/branch-sales?date=${date}`);
+      const response = await axios.get(`/api/analytics/branch-sales?date=${date}`);
       setBranchSales(response.data);
     } catch (error) {
       setErrorMsg(error.response?.data?.error || 'Failed to load branch comparison.');
@@ -482,7 +485,7 @@ function App() {
   const loadSalesTrends = async () => {
     setSalesTrendsLoading(true);
     try {
-      const response = await axios.get(`http://localhost:5000/api/analytics/sales-trends?branch_id=${branchId}&date=${date}`);
+      const response = await axios.get(`/api/analytics/sales-trends?branch_id=${branchId}&date=${date}`);
       setSalesTrends(response.data);
     } catch (error) {
       setErrorMsg(error.response?.data?.error || 'Failed to load sales trends.');
@@ -499,7 +502,7 @@ function App() {
     setSavingDayClose(true);
     setErrorMsg('');
     try {
-      const response = await axios.post('http://localhost:5000/api/day-close', {
+      const response = await axios.post('/api/day-close', {
         branch_id: Number(branchId),
         date,
         counted_cash: Number(countedCash)
@@ -515,7 +518,7 @@ function App() {
   };
 
   const loadQuotations = () => {
-    axios.get(`http://localhost:5000/api/quotations?branch_id=${branchId}`)
+    axios.get(`/api/quotations?branch_id=${branchId}`)
       .then(res => {
         setQRecords(res.data.map((record) => ({
           ...record,
@@ -526,7 +529,7 @@ function App() {
   };
 
   const loadExpenses = () => {
-    axios.get(`http://localhost:5000/api/expenses?branch_id=${branchId}&date=${date}`)
+    axios.get(`/api/expenses?branch_id=${branchId}&date=${date}`)
       .then(res => setExpenses(res.data))
       .catch(err => console.error("Error loading expenses:", err));
   };
@@ -535,7 +538,7 @@ function App() {
     setPurchasesLoading(true);
     try {
       const res = await axios.get(
-        `http://localhost:5000/api/purchases?branch_id=${Number(branchId)}&month=${purchaseMonth}`
+        `/api/purchases?branch_id=${Number(branchId)}&month=${purchaseMonth}`
       );
       setPurchases(res.data);
     } catch (error) {
@@ -550,7 +553,7 @@ function App() {
     setPerformanceLoading(true);
     try {
       const res = await axios.get(
-        `http://localhost:5000/api/performance?branch_id=${Number(branchId)}`
+        `/api/performance?branch_id=${Number(branchId)}`
       );
       setPerformance(res.data);
     } catch (error) {
@@ -566,7 +569,7 @@ function App() {
     setMessage('');
     setErrorMsg('');
     try {
-      await axios.post('http://localhost:5000/api/purchases', {
+      await axios.post('/api/purchases', {
         ...purchaseForm,
         branch_id: Number(branchId),
         quantity: Number(purchaseForm.quantity),
@@ -597,7 +600,7 @@ function App() {
     setMessage('');
     setErrorMsg('');
     try {
-      await axios.put(`http://localhost:5000/api/purchases/${purchase.id}/void`);
+      await axios.put(`/api/purchases/${purchase.id}/void`);
       setMessage('Purchase voided. The record remains in the history.');
       await loadPurchases();
     } catch (error) {
@@ -609,7 +612,7 @@ function App() {
   const loadUsers = async () => {
     setUsersLoading(true);
     try {
-      const res = await axios.get('http://localhost:5000/api/users');
+      const res = await axios.get('/api/users');
       setUsers(res.data);
     } catch (error) {
       console.error('Error loading users:', error);
@@ -639,7 +642,7 @@ function App() {
     setMessage('');
     try {
       const { password, ...userFields } = userEditForm;
-      await axios.put(`http://localhost:5000/api/users/${editingUser.id}`, {
+      await axios.put(`/api/users/${editingUser.id}`, {
         ...userFields,
         ...(password ? { password } : {})
       });
@@ -670,7 +673,7 @@ function App() {
     setErrorMsg('');
     setMessage('');
     try {
-      await axios.put(`http://localhost:5000/api/users/${listedUser.id}`, { active: nextActive });
+      await axios.put(`/api/users/${listedUser.id}`, { active: nextActive });
       setMessage(`${listedUser.name}'s account is now ${nextActive ? 'active' : 'locked'}.`);
       await loadUsers();
     } catch (error) {
@@ -689,7 +692,7 @@ function App() {
     setErrorMsg('');
     setMessage('');
     try {
-      await axios.delete(`http://localhost:5000/api/users/${listedUser.id}`);
+      await axios.delete(`/api/users/${listedUser.id}`);
       setUsers((current) => current.filter((item) => item.id !== listedUser.id));
       setLoginHistory((current) => {
         const updated = { ...current };
@@ -709,7 +712,7 @@ function App() {
     setLoginHistoryLoading(userId);
     setErrorMsg('');
     try {
-      const res = await axios.get(`http://localhost:5000/api/users/${userId}/login-history`);
+      const res = await axios.get(`/api/users/${userId}/login-history`);
       setLoginHistory((current) => ({ ...current, [userId]: res.data }));
     } catch (error) {
       console.error('Error loading user login history:', error);
@@ -733,7 +736,7 @@ function App() {
     setMessage('');
     setErrorMsg('');
     try {
-      await axios.post('http://localhost:5000/api/users', form);
+      await axios.post('/api/users', form);
       setMessage('User created successfully.');
       setForm({ name: '', username: '', password: '', role: 'staff', branch_id: 1 });
       await loadUsers();
@@ -758,7 +761,7 @@ function App() {
 
   useEffect(() => {
     if (!isAuthenticated || sharedReceiptToken) return undefined;
-    axios.get('http://localhost:5000/api/branches')
+    axios.get('/api/branches')
       .then((response) => {
         setBranches(response.data);
         if (user?.role !== 'admin' && response.data[0]) {
@@ -799,7 +802,7 @@ function App() {
     formData.append('image', file);
     try {
       setLoading(true);
-      const res = await axios.post(`http://localhost:5000/api/stoves/${stoveId}/image`, formData, {
+      const res = await axios.post(`/api/stoves/${stoveId}/image`, formData, {
         headers: {
           'Content-Type': 'multipart/form-data'
         }
@@ -825,7 +828,7 @@ function App() {
     }
     try {
       setErrorMsg('');
-      const res = await axios.put(`http://localhost:5000/api/stoves/${stoveId}`, {
+      const res = await axios.put(`/api/stoves/${stoveId}`, {
         name: newName.trim(),
         price: numericPrice
       });
@@ -887,7 +890,7 @@ function App() {
         }))
       };
 
-      const res = await axios.post('http://localhost:5000/api/inventory', payload);
+      const res = await axios.post('/api/inventory', payload);
       setMessage(res.data.message || 'Inventory saved successfully!');
       localStorage.removeItem(`fuego-inventory-draft:${branchId}:${date}`);
       setInventoryDirty(false);
@@ -913,7 +916,7 @@ function App() {
     setErrorMsg('');
     try {
       const response = await axios.delete(
-        `http://localhost:5000/api/inventory/${Number(branchId)}/${date}/${stove.stove_id}`
+        `/api/inventory/${Number(branchId)}/${date}/${stove.stove_id}`
       );
       setMessage(response.data.message || 'Stock record deleted successfully.');
       loadData();
@@ -975,7 +978,7 @@ function App() {
         staff_name: txStaffName || ''
       };
 
-      const res = await axios.post('http://localhost:5000/api/transaction', payload);
+      const res = await axios.post('/api/transaction', payload);
       setMessage(res.data.message || 'Transaction recorded and inventory updated!');
 
       setRecentTransactions([{
@@ -1042,7 +1045,7 @@ function App() {
         allow_staff_create: true
       };
 
-      const savedDocument = await axios.post('http://localhost:5000/api/quotations', documentRecord);
+      const savedDocument = await axios.post('/api/quotations', documentRecord);
       const actualDocumentId = savedDocument.data?.id || documentId;
       await recordSelectedSale(actualDocumentId);
 
@@ -1106,7 +1109,7 @@ function App() {
     if (draft.transactionId) return draft.transactionId;
 
     const txId = `TRX-${Math.floor(1000 + Math.random() * 9000)}`;
-    await axios.post('http://localhost:5000/api/transaction', {
+    await axios.post('/api/transaction', {
       transaction_id: txId,
       document_id: documentId,
       branch_id: Number(branchId),
@@ -1158,7 +1161,7 @@ function App() {
         is_cancel: true
       };
 
-      const res = await axios.post('http://localhost:5000/api/transaction', payload);
+      const res = await axios.post('/api/transaction', payload);
       setRecentTransactions(prev => prev.filter(t => t.id !== trx.id));
       loadData(); // refresh to recalculate closing stock
       setMessage('Transaction canceled successfully.');
@@ -1177,7 +1180,7 @@ function App() {
       return;
     }
     try {
-      await axios.put(`http://localhost:5000/api/transactions/${trx.id}/confirm`);
+      await axios.put(`/api/transactions/${trx.id}/confirm`);
       
       setRecentTransactions(prev => prev.map(t => t.id === trx.id ? { ...t, status: 'confirmed' } : t));
       loadExpenses(); // Reload accounting tab to show new income
@@ -1564,7 +1567,7 @@ function App() {
               <div className="flex items-center gap-3 min-w-0">
                 {user?.profile_photo_url ? (
                   <img
-                    src={`http://localhost:5000${user.profile_photo_url}`}
+                    src={`${user.profile_photo_url}`}
                     alt={`${user.name || 'User'} profile`}
                     className="h-10 w-10 rounded-full border border-slate-200 object-cover dark:border-slate-700"
                   />
@@ -1884,7 +1887,7 @@ function App() {
                                     }`}
                                   >
                                     {m.image_url ? (
-                                      <img src={`http://localhost:5000${m.image_url}`} alt={displayName} className="h-full w-full object-cover" />
+                                      <img src={`${m.image_url}`} alt={displayName} className="h-full w-full object-cover" />
                                     ) : (
                                       <span className="material-symbols-outlined text-[20px]">local_fire_department</span>
                                     )}
@@ -1934,7 +1937,7 @@ function App() {
                               <div className="flex items-center gap-3">
                                 <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white relative overflow-hidden group">
                                   {selectedStove.image_url ? (
-                                          <img src={`http://localhost:5000${selectedStove.image_url}`} alt={selectedStove.name.replace(/\bMidium\b/i, 'Medium')} className="w-full h-full object-cover" />
+                                          <img src={`${selectedStove.image_url}`} alt={selectedStove.name.replace(/\bMidium\b/i, 'Medium')} className="w-full h-full object-cover" />
                                   ) : (
                                     <span className="material-symbols-outlined text-[20px]">local_fire_department</span>
                                   )}
@@ -2769,7 +2772,7 @@ function App() {
                               allow_staff_create: Boolean(txDocumentDraft)
                             };
 
-                            const documentResponse = await axios.post('http://localhost:5000/api/quotations', rec);
+                            const documentResponse = await axios.post('/api/quotations', rec);
                             rec.id = documentResponse.data?.id || rec.id;
                             if (!documentResponse.data) {
                               throw new Error('Document save returned no result');
@@ -2790,7 +2793,7 @@ function App() {
                                 notes: ''
                               };
                               receiptRecord.allow_staff_create = true;
-                              await axios.post('http://localhost:5000/api/quotations', receiptRecord);
+                              await axios.post('/api/quotations', receiptRecord);
                             }
 
                             if (txDocumentDraft) {
@@ -2844,7 +2847,7 @@ function App() {
                             <button 
                               onClick={() => {
                                 if(window.confirm("Are you sure you want to delete this document?")) {
-                                    axios.delete(`http://localhost:5000/api/quotations/${qEditing.id}`)
+                                    axios.delete(`/api/quotations/${qEditing.id}`)
                                         .then(() => {
                                             setMessage("Deleted successfully");
                                             loadQuotations();
@@ -3436,7 +3439,7 @@ function App() {
                           return;
                         }
                         try {
-                          await axios.post('http://localhost:5000/api/expenses', {
+                          await axios.post('/api/expenses', {
                             branch_id: Number(branchId),
                             category: expCategory,
                             description: expDescription,
@@ -3518,7 +3521,7 @@ function App() {
                                   onClick={async () => {
                                     if (window.confirm('Delete this record?')) {
                                       try {
-                                        await axios.delete(`http://localhost:5000/api/expenses/${exp.id}`);
+                                        await axios.delete(`/api/expenses/${exp.id}`);
                                         setMessage('Record deleted.');
                                         loadExpenses();
                                         setTimeout(() => setMessage(''), 3000);
@@ -3960,7 +3963,7 @@ function App() {
                                   <div className="flex items-center gap-2">
                                     {listedUser.profile_photo_url ? (
                                       <img
-                                        src={`http://localhost:5000${listedUser.profile_photo_url}`}
+                                        src={`${listedUser.profile_photo_url}`}
                                         alt={`${listedUser.name} profile`}
                                         className="h-10 w-10 rounded-full border border-outline-variant object-cover"
                                       />
@@ -4460,7 +4463,7 @@ function App() {
                       }
                       try {
                         setErrorMsg('');
-                        await axios.post('http://localhost:5000/api/stoves', {
+                        await axios.post('/api/stoves', {
                           name: newProductName.trim(),
                           price: numericPrice
                         });
