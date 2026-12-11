@@ -3,7 +3,12 @@ import axios from 'axios';
 import './App.css';
 import fuegoWallImg from './images/fuego stove image.jpg';
 
-// Setup Axios Interceptor to include JWT token in all requests
+// Setup Axios to include the JWT token in all authenticated requests.
+const storedToken = sessionStorage.getItem('fuego-token');
+if (storedToken) {
+  axios.defaults.headers.common.Authorization = `Bearer ${storedToken}`;
+}
+
 axios.interceptors.request.use((config) => {
   const token = sessionStorage.getItem('fuego-token');
   if (token) {
@@ -33,6 +38,52 @@ const FuegoLogo = ({ scale = 1 }) => (
     style={{ transform: `scale(${scale})`, transformOrigin: 'left center' }}
   />
 );
+
+const SharedReceiptPage = ({ receipt }) => {
+  const total = (receipt.items || []).reduce((sum, item) => sum + Number(item.qty || 0) * Number(item.price || 0), 0);
+  const paid = Number(receipt.amount_paid || 0);
+  const balance = Math.max(0, total - paid);
+
+  return (
+    <main className="min-h-screen bg-slate-100 p-4 sm:p-8">
+      <div className="mx-auto mb-4 flex max-w-[800px] justify-end print:hidden">
+        <button onClick={() => window.print()} className="rounded-lg bg-secondary px-4 py-2 font-semibold text-white">Print / Save PDF</button>
+      </div>
+      <article id="printable" className="mx-auto flex min-h-[600px] w-full max-w-[800px] flex-col border border-slate-200 bg-white p-6 text-slate-800 shadow-sm sm:p-8">
+        <header className="flex items-start justify-between gap-4 border-b-2 border-red-600 pb-5">
+          <div>
+            <h1 className="mb-2 text-3xl font-bold text-slate-900">Receipt</h1>
+            <p className="text-sm leading-6">Fuego Uganda Limited<br />Phone: 0760033623 / 0788837621<br />fuegouganda@gmail.com</p>
+          </div>
+          <FuegoLogo scale={1.2} />
+        </header>
+        <div className="grid grid-cols-2 gap-4 py-5 text-sm">
+          <p><strong>Receipt:</strong> {receipt.id}</p>
+          <p className="text-right"><strong>Date:</strong> {String(receipt.date || '').split('T')[0]}</p>
+          <p><strong>Customer:</strong> {receipt.customer === 'Walk-in Customer' ? '' : receipt.customer}</p>
+          {receipt.phone && <p className="text-right"><strong>Phone:</strong> {receipt.phone}</p>}
+        </div>
+        <table className="w-full border-collapse text-sm">
+          <thead><tr className="border-y border-slate-300 text-left"><th className="py-2">Item</th><th className="py-2 text-right">Qty</th><th className="py-2 text-right">Unit price</th><th className="py-2 text-right">Amount</th></tr></thead>
+          <tbody>{receipt.items.map((item, index) => (
+            <tr key={`${item.item}-${index}`} className="border-b border-slate-200">
+              <td className="py-2">{item.item}</td><td className="py-2 text-right">{Number(item.qty).toLocaleString()}</td>
+              <td className="py-2 text-right">UGX {Number(item.price).toLocaleString()}</td>
+              <td className="py-2 text-right">UGX {(Number(item.qty) * Number(item.price)).toLocaleString()}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+        <div className="ml-auto mt-5 w-full max-w-xs space-y-2 text-sm">
+          <p className="flex justify-between font-bold"><span>Total</span><span>UGX {total.toLocaleString()}</span></p>
+          <p className="flex justify-between"><span>Paid ({receipt.payment_method || 'Cash'})</span><span>UGX {paid.toLocaleString()}</span></p>
+          <p className="flex justify-between border-t border-slate-300 pt-2 font-bold"><span>Balance due</span><span>UGX {balance.toLocaleString()}</span></p>
+        </div>
+        {receipt.notes && <p className="mt-6 border-t border-slate-200 pt-4 text-sm">{receipt.notes}</p>}
+        <footer className="mt-auto pt-10 text-center text-xs text-slate-500">Thank you for choosing Fuego Uganda Limited.</footer>
+      </article>
+    </main>
+  );
+};
 
 const Login = ({ onLogin, error }) => {
   const [username, setUsername] = useState('');
@@ -82,8 +133,21 @@ function App() {
   const [selectedStove, setSelectedStove] = useState(null);
   const [deletingStockRecord, setDeletingStockRecord] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [inventoryDirty, setInventoryDirty] = useState(false);
+  const [savingInventory, setSavingInventory] = useState(false);
+  const [editingPrice, setEditingPrice] = useState(false);
+  const [priceDraft, setPriceDraft] = useState('');
   const [branchId, setBranchId] = useState(1);
+  const [branches, setBranches] = useState([{ branch_id: 1, name: 'Kira' }]);
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+  const [dayClose, setDayClose] = useState(null);
+  const [countedCash, setCountedCash] = useState('');
+  const [dayCloseLoading, setDayCloseLoading] = useState(false);
+  const [savingDayClose, setSavingDayClose] = useState(false);
+  const [branchSales, setBranchSales] = useState([]);
+  const [branchSalesLoading, setBranchSalesLoading] = useState(false);
+  const [salesTrends, setSalesTrends] = useState({ daily: [], monthly: [] });
+  const [salesTrendsLoading, setSalesTrendsLoading] = useState(false);
   const [message, setMessage] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -94,6 +158,13 @@ function App() {
     return savedUser ? JSON.parse(savedUser) : null;
   });
   const [loginError, setLoginError] = useState('');
+  const [showWelcome, setShowWelcome] = useState(false);
+
+  useEffect(() => {
+    if (!showWelcome) return undefined;
+    const timer = window.setTimeout(() => setShowWelcome(false), 2800);
+    return () => window.clearTimeout(timer);
+  }, [showWelcome]);
 
   const handleLogin = async (username, password) => {
     setLoginError('');
@@ -101,8 +172,10 @@ function App() {
       const res = await axios.post('http://localhost:5000/api/auth/login', { username, password });
       sessionStorage.setItem('fuego-token', res.data.token);
       sessionStorage.setItem('fuego-user', JSON.stringify(res.data.user));
+      axios.defaults.headers.common.Authorization = `Bearer ${res.data.token}`;
       setIsAuthenticated(true);
       setUser(res.data.user);
+      setShowWelcome(true);
     } catch (err) {
       setLoginError(err.response?.data?.error || 'Login failed');
     }
@@ -139,6 +212,7 @@ function App() {
   const handleLogout = () => {
     sessionStorage.removeItem('fuego-token');
     sessionStorage.removeItem('fuego-user');
+    delete axios.defaults.headers.common.Authorization;
     setIsAuthenticated(false);
     setUser(null);
   };
@@ -151,6 +225,9 @@ function App() {
   const [txNotes, setTxNotes] = useState('');
   const [txStaffName, setTxStaffName] = useState('');
   const [recentTransactions, setRecentTransactions] = useState([]);
+  const [txDocumentChoiceOpen, setTxDocumentChoiceOpen] = useState(false);
+  const [txDocumentDraft, setTxDocumentDraft] = useState(null);
+  const [qCreateBoth, setQCreateBoth] = useState(false);
 
   // Add Product State
   const [showAddProduct, setShowAddProduct] = useState(false);
@@ -163,13 +240,39 @@ function App() {
   const [qView, setQView] = useState("list"); // list | editor | preview
   const [qDocType, setQDocType] = useState("quotation"); // quotation | receipt
   const [qEditing, setQEditing] = useState(null);
+  const [qListMode, setQListMode] = useState('documents');
+  const [savingDocument, setSavingDocument] = useState(false);
 
   const [qCustomer, setQCustomer] = useState("");
   const [qPhone, setQPhone] = useState("");
   const [qAddress, setQAddress] = useState("");
   const [qItems, setQItems] = useState([]);
-  const [qNotes, setQNotes] = useState("Valid for 14 days from date of issue.");
+  const [qNotes, setQNotes] = useState("");
   const [qAmountPaid, setQAmountPaid] = useState("");
+  const [qPaymentMethod, setQPaymentMethod] = useState('cash');
+  const [sharingReceipt, setSharingReceipt] = useState(false);
+  const [receiptShareError, setReceiptShareError] = useState('');
+  const [whatsappFallbackUrl, setWhatsappFallbackUrl] = useState('');
+  const [sharedReceipt, setSharedReceipt] = useState(null);
+  const [sharedReceiptLoading, setSharedReceiptLoading] = useState(() => /^#receipt=[\w-]+$/.test(window.location.hash));
+  const [sharedReceiptError, setSharedReceiptError] = useState('');
+  const sharedReceiptToken = window.location.hash.match(/^#receipt=([\w-]+)$/)?.[1];
+
+  useEffect(() => {
+    if (!sharedReceiptToken) return undefined;
+    let active = true;
+    axios.get(`http://localhost:5000/api/public/receipts/${encodeURIComponent(sharedReceiptToken)}`)
+      .then((response) => {
+        if (active) setSharedReceipt(response.data);
+      })
+      .catch(() => {
+        if (active) setSharedReceiptError('This receipt link is invalid or no longer available.');
+      })
+      .finally(() => {
+        if (active) setSharedReceiptLoading(false);
+      });
+    return () => { active = false; };
+  }, [sharedReceiptToken]);
 
   const createEmptyQItem = () => ({
     key: Math.random().toString(36).slice(2, 10),
@@ -179,6 +282,37 @@ function App() {
   });
 
   const getItemTotal = (items = []) => items.reduce((sum, it) => sum + (Number(it.qty || 0) * Number(it.price || 0)), 0);
+
+  const customerBalances = Object.values(qRecords.reduce((balances, record) => {
+    if (record.type !== 'receipt') return balances;
+    const total = getItemTotal(record.items || []);
+    const balanceDue = Math.max(0, total - Number(record.amount_paid || 0));
+    if (!balanceDue) return balances;
+    const customerKey = (record.phone || record.customer || 'walk-in').trim().toLowerCase();
+    if (!balances[customerKey]) {
+      balances[customerKey] = {
+        customer: record.customer || '',
+        phone: record.phone || '',
+        balanceDue: 0,
+        receipts: []
+      };
+    }
+    balances[customerKey].balanceDue += balanceDue;
+    balances[customerKey].receipts.push({ ...record, balanceDue });
+    return balances;
+  }, {})).sort((first, second) => second.balanceDue - first.balanceDue);
+
+  const createReceiptShareLink = async (receipt) => {
+    try {
+      const response = await axios.post(`http://localhost:5000/api/quotations/${encodeURIComponent(receipt.id)}/share`);
+      return `${window.location.origin}${window.location.pathname}#receipt=${response.data.token}`;
+    } catch (error) {
+      const message = error.response?.data?.error || 'Could not create receipt share link.';
+      setErrorMsg(message);
+      setReceiptShareError(message);
+      return null;
+    }
+  };
 
   const getReceiptStatus = (amountPaid, totalAmt) => {
     const paid = Number(amountPaid || 0);
@@ -262,21 +396,33 @@ function App() {
   }, [darkMode]);
 
   // Load stoves catalog and opening stock
-  const loadData = () => {
-    setLoading(true);
+  const loadData = (showLoading = false) => {
+    if (showLoading) setLoading(true);
     Promise.all([
       axios.get(`http://localhost:5000/api/inventory/opening-stock?branch_id=${branchId}&date=${date}`),
       axios.get(`http://localhost:5000/api/transactions?branch_id=${branchId}&date=${date}`)
     ])
       .then(([invRes, txRes]) => {
-        setInventory(invRes.data);
-        if (invRes.data.length > 0) {
+        const draftKey = `fuego-inventory-draft:${branchId}:${date}`;
+        let draftItems = [];
+        try {
+          draftItems = JSON.parse(localStorage.getItem(draftKey) || '[]');
+        } catch {
+          localStorage.removeItem(draftKey);
+        }
+        const nextInventory = invRes.data.map((item) => {
+          const draft = draftItems.find((entry) => Number(entry.stove_id) === Number(item.stove_id));
+          return draft ? { ...item, ...draft } : item;
+        });
+        setInventory(nextInventory);
+        setInventoryDirty(draftItems.length > 0);
+        if (nextInventory.length > 0) {
           setSelectedStove(currentSelected => {
             if (currentSelected) {
-              const refreshed = invRes.data.find(s => s.stove_id === currentSelected.stove_id);
+              const refreshed = nextInventory.find(s => s.stove_id === currentSelected.stove_id);
               return refreshed || currentSelected;
             }
-            return invRes.data[0];
+            return nextInventory[0];
           });
         }
         
@@ -307,10 +453,74 @@ function App() {
       });
   };
 
+  const loadDayClose = async () => {
+    setDayCloseLoading(true);
+    try {
+      const response = await axios.get(`http://localhost:5000/api/day-close?branch_id=${branchId}&date=${date}`);
+      setDayClose(response.data);
+      setCountedCash(response.data.counted_cash ?? '');
+    } catch (error) {
+      setErrorMsg(error.response?.data?.error || 'Failed to load day-close summary.');
+    } finally {
+      setDayCloseLoading(false);
+    }
+  };
+
+  const loadBranchSales = async () => {
+    if (user?.role !== 'admin') return;
+    setBranchSalesLoading(true);
+    try {
+      const response = await axios.get(`http://localhost:5000/api/analytics/branch-sales?date=${date}`);
+      setBranchSales(response.data);
+    } catch (error) {
+      setErrorMsg(error.response?.data?.error || 'Failed to load branch comparison.');
+    } finally {
+      setBranchSalesLoading(false);
+    }
+  };
+
+  const loadSalesTrends = async () => {
+    setSalesTrendsLoading(true);
+    try {
+      const response = await axios.get(`http://localhost:5000/api/analytics/sales-trends?branch_id=${branchId}&date=${date}`);
+      setSalesTrends(response.data);
+    } catch (error) {
+      setErrorMsg(error.response?.data?.error || 'Failed to load sales trends.');
+    } finally {
+      setSalesTrendsLoading(false);
+    }
+  };
+
+  const saveDayClose = async () => {
+    if (countedCash === '' || !Number.isFinite(Number(countedCash)) || Number(countedCash) < 0) {
+      setErrorMsg('Enter a valid non-negative cash count.');
+      return;
+    }
+    setSavingDayClose(true);
+    setErrorMsg('');
+    try {
+      const response = await axios.post('http://localhost:5000/api/day-close', {
+        branch_id: Number(branchId),
+        date,
+        counted_cash: Number(countedCash)
+      });
+      setDayClose(response.data);
+      setMessage('Day-close summary saved.');
+      setTimeout(() => setMessage(''), 3000);
+    } catch (error) {
+      setErrorMsg(error.response?.data?.error || 'Failed to save day-close summary.');
+    } finally {
+      setSavingDayClose(false);
+    }
+  };
+
   const loadQuotations = () => {
     axios.get(`http://localhost:5000/api/quotations?branch_id=${branchId}`)
       .then(res => {
-        setQRecords(res.data);
+        setQRecords(res.data.map((record) => ({
+          ...record,
+          customer: record.customer === 'Walk-in Customer' ? '' : record.customer || ''
+        })));
       })
       .catch(err => console.error("Error loading quotations:", err));
   };
@@ -547,18 +757,41 @@ function App() {
   }, [activeTab, user, loadPurchases, loadPerformance]);
 
   useEffect(() => {
-    loadData();
+    if (!isAuthenticated || sharedReceiptToken) return undefined;
+    axios.get('http://localhost:5000/api/branches')
+      .then((response) => {
+        setBranches(response.data);
+        if (user?.role !== 'admin' && response.data[0]) {
+          setBranchId(Number(response.data[0].branch_id));
+        }
+      })
+      .catch((error) => {
+        setErrorMsg(error.response?.data?.error || 'Failed to load branches.');
+      });
+    return undefined;
+  }, [isAuthenticated, sharedReceiptToken, user?.role]);
+
+  useEffect(() => {
+    if (sharedReceiptToken) return undefined;
+    setLoading(true);
+    loadData(true);
     loadQuotations();
     loadExpenses();
+    loadDayClose();
+    loadBranchSales();
+    loadSalesTrends();
 
     // Auto-poll every 5 seconds so admin actions (confirm/delete) sync to staff in real-time
     const pollInterval = setInterval(() => {
       loadData();
       loadQuotations();
       loadExpenses();
+      loadDayClose();
+      loadBranchSales();
+      loadSalesTrends();
     }, 5000);
     return () => clearInterval(pollInterval);
-  }, [branchId, date]);
+  }, [branchId, date, sharedReceiptToken, user?.role]);
 
   const handleImageUpload = async (stoveId, file) => {
     if (!file) return;
@@ -610,30 +843,36 @@ function App() {
 
   // Handle inline stock changes in directory list
   const handleStockChange = (stoveId, field, value) => {
-    setInventory(prev => prev.map(item => {
+    const nextInventory = inventory.map(item => {
       if (item.stove_id === stoveId) {
         const numVal = Number(value) || 0;
         const updated = { ...item, [field]: numVal };
-        // If user manually edits closing_stock, use their value directly
-        if (field !== 'closing_stock') {
-          updated.closing_stock = (Number(updated.opening_stock) || 0) + 
-                                  (Number(updated.received_stock) || 0) + 
-                                  (Number(updated.returned_stock) || 0) - 
-                                  (Number(updated.sold_stock) || 0) - 
-                                  (Number(updated.damaged_stock) || 0) - 
-                                  (Number(updated.removed_stock) || 0);
-        }
+        updated.closing_stock = (Number(updated.opening_stock) || 0) +
+                                (Number(updated.received_stock) || 0) +
+                                (Number(updated.returned_stock) || 0) -
+                                (Number(updated.sold_stock) || 0) -
+                                (Number(updated.damaged_stock) || 0) -
+                                (Number(updated.removed_stock) || 0);
         if (selectedStove && selectedStove.stove_id === stoveId) {
           setSelectedStove(updated);
         }
         return updated;
       }
       return item;
-    }));
+    });
+    setInventory(nextInventory);
+    setInventoryDirty(true);
+    localStorage.setItem(`fuego-inventory-draft:${branchId}:${date}`, JSON.stringify(nextInventory.map((item) => ({
+      stove_id: item.stove_id,
+      opening_stock: item.opening_stock,
+      received_stock: item.received_stock,
+      closing_stock: item.closing_stock
+    }))));
   };
 
   // Submit all inventory data to backend
   const handleSaveInventory = async () => {
+    setSavingInventory(true);
     try {
       setMessage('');
       setErrorMsg('');
@@ -650,17 +889,22 @@ function App() {
 
       const res = await axios.post('http://localhost:5000/api/inventory', payload);
       setMessage(res.data.message || 'Inventory saved successfully!');
-      loadData();
+      localStorage.removeItem(`fuego-inventory-draft:${branchId}:${date}`);
+      setInventoryDirty(false);
+      loadData(true);
     } catch (err) {
       console.error(err);
       setErrorMsg('Failed to save inventory.');
+    } finally {
+      setSavingInventory(false);
     }
   };
 
   const handleDeleteStockRecord = async (stove) => {
     const branchLabel = Number(branchId) === 1 ? 'Branch 1 (Kira)' : `Branch ${branchId}`;
+    const formattedDate = new Date(`${date}T00:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
     const confirmed = window.confirm(
-      `Delete ${stove.name}'s stock record for ${branchLabel} on ${date}? The stove model and records for other dates will remain.`
+      `Delete ${stove.name}'s stock record for ${branchLabel} on ${formattedDate}? The stove model and records for other dates will remain.`
     );
     if (!confirmed) return;
 
@@ -682,32 +926,59 @@ function App() {
   };
 
   const handleRecordTransaction = async () => {
+    setMessage('');
+    setErrorMsg('');
+
+    if (txType === 'sale') {
+      const matchedStove = inventory.find(s => s.stove_id === Number(txStoveId));
+      setTxDocumentDraft({
+        transactionId: null,
+        stoveId: matchedStove ? Number(txStoveId) : 0,
+        stoveName: matchedStove?.name || 'Custom sale item',
+        type: 'sale',
+        qty: Number(txQty),
+        price: Number(txPrice) || 0,
+        notes: txNotes || '',
+        staffName: txStaffName || ''
+      });
+      setTxDocumentChoiceOpen(true);
+      setQCreateBoth(false);
+      setQDocType('quotation');
+      setQEditing(null);
+      setQCustomer('');
+      setQPhone('');
+      setQAddress('');
+      setQItems([{ key: Math.random().toString(36).slice(2, 10), item: matchedStove?.name || 'Custom sale item', qty: Number(txQty), price: Number(txPrice) || 0 }]);
+      setQNotes('');
+      setQAmountPaid('');
+      setQPaymentMethod('cash');
+      return;
+    }
+
     const matchedStove = inventory.find(s => s.stove_id === Number(txStoveId));
     if (!matchedStove) {
       setErrorMsg('Please select a valid stove model.');
       return;
     }
-    
+
     try {
-      setMessage('');
-      setErrorMsg('');
       const txId = `TRX-${Math.floor(1000 + Math.random() * 9000)}`;
       const payload = {
         transaction_id: txId,
         branch_id: Number(branchId),
-        date: date,
+        date,
         stove_id: Number(txStoveId),
         type: txType,
         qty: Number(txQty),
         price: Number(txPrice) || 0,
-        notes: txNotes || "",
-        staff_name: txStaffName || ""
+        notes: txNotes || '',
+        staff_name: txStaffName || ''
       };
 
       const res = await axios.post('http://localhost:5000/api/transaction', payload);
       setMessage(res.data.message || 'Transaction recorded and inventory updated!');
-      
-      const newTrx = {
+
+      setRecentTransactions([{
         id: txId,
         name: matchedStove.name,
         stove_id: Number(txStoveId),
@@ -715,29 +986,160 @@ function App() {
         qty: Number(txQty),
         price: txPrice ? `${Number(txPrice).toLocaleString()} UGX` : '0 UGX',
         time: 'Just now',
-        color: txType === 'damaged' ? 'error' : 'secondary',
-        icon: txType === 'damaged' ? 'broken_image' : 'shopping_cart',
         status: 'pending',
         staff_name: txStaffName || '',
         created_by_name: user?.name || 'Staff Member'
-      };
-      setRecentTransactions([newTrx, ...recentTransactions]);
-      
-      // Reset form fields
+      }, ...recentTransactions]);
+
       setTxStoveId('');
       setTxQty(1);
       setTxPrice('');
       setTxNotes('');
       setTxStaffName('');
-      setMobileMenuOpen(false); // Close mobile menu after recording tx
-      
-      // Reload updated inventory numbers from backend
       loadData();
     } catch (err) {
-      console.error(err);
       const backendError = err.response?.data?.details || err.response?.data?.error || err.message;
       setErrorMsg(`Failed to record transaction. ${backendError}`);
     }
+  };
+
+  const confirmAndRecordTransactionDocument = async () => {
+    const draft = txDocumentDraft;
+    if (!draft) return;
+    if (savingDocument) return;
+    if (!draft.stoveId) {
+      setErrorMsg('Select a stove model before confirming this sale.');
+      return;
+    }
+
+    setSavingDocument(true);
+    try {
+      setMessage('');
+      setErrorMsg('');
+      const total = getItemTotal(qItems);
+      const paid = qDocType === 'receipt' ? Number(qAmountPaid || 0) : 0;
+      const prefix = qDocType === 'quotation' ? 'QT' : 'RC';
+      const count = qRecords.filter((record) => record.type === qDocType).length + 1;
+      const documentId = `${prefix}-${String(count).padStart(4, '0')}`;
+
+      const documentRecord = {
+        id: documentId,
+        branch_id: branchId,
+        type: qDocType,
+        customer: qCustomer,
+        phone: qPhone,
+        address: qAddress,
+        date: new Date().toISOString().split('T')[0],
+        items: qItems.map((item) => ({
+          item: item.item || draft.stoveName,
+          qty: item.qty,
+          price: item.price
+        })),
+        notes: qNotes,
+        amount_paid: qDocType === 'receipt' ? String(paid) : null,
+        status: qDocType === 'quotation' ? 'Draft' : getReceiptStatus(paid, total),
+        payment_method: qDocType === 'receipt' ? qPaymentMethod : null,
+        allow_staff_create: true
+      };
+
+      const savedDocument = await axios.post('http://localhost:5000/api/quotations', documentRecord);
+      const actualDocumentId = savedDocument.data?.id || documentId;
+      await recordSelectedSale(actualDocumentId);
+
+      setTxDocumentChoiceOpen(false);
+      setTxDocumentDraft(null);
+      setMessage(`${qDocType === 'quotation' ? 'Quotation' : 'Receipt'} saved and transaction added as pending.`);
+      loadQuotations();
+      loadData();
+      setTimeout(() => setMessage(''), 3000);
+    } catch (error) {
+      console.error('Confirm and record sale error:', error);
+      setErrorMsg(error.response?.data?.error || 'Failed to save the document and transaction.');
+    } finally {
+      setSavingDocument(false);
+    }
+  };
+
+  const openTransactionDocument = (choice, draftOverride = null) => {
+    const draft = draftOverride || txDocumentDraft;
+    if (!draft) return;
+
+    const item = {
+      key: Math.random().toString(36).slice(2, 10),
+      item: draft.stoveName,
+      qty: draft.qty,
+      price: draft.price
+    };
+
+    setTxDocumentChoiceOpen(false);
+    setQCreateBoth(choice === 'both');
+    setActiveTab('quotations');
+    setQEditing(null);
+    setQCustomer('');
+    setQPhone('');
+    setQAddress('');
+    setQItems([item]);
+    setQView('editor');
+
+    if (choice === 'receipt') {
+      setQDocType('receipt');
+      setQAmountPaid(String(draft.qty * draft.price));
+      setQPaymentMethod('cash');
+      setQNotes('');
+      return;
+    }
+
+    setQDocType('quotation');
+    setQAmountPaid('');
+    setQNotes('');
+  };
+
+  const recordSelectedSale = async (documentId) => {
+    const draft = txDocumentDraft;
+    if (!draft) return;
+
+    if (!draft.stoveId) {
+      setErrorMsg('Select a stove model before saving this sale.');
+      throw new Error('Stove model is required');
+    }
+
+    if (draft.transactionId) return draft.transactionId;
+
+    const txId = `TRX-${Math.floor(1000 + Math.random() * 9000)}`;
+    await axios.post('http://localhost:5000/api/transaction', {
+      transaction_id: txId,
+      document_id: documentId,
+      branch_id: Number(branchId),
+      date,
+      stove_id: draft.stoveId,
+      type: 'sale',
+      qty: draft.qty,
+      price: draft.price,
+      notes: `${draft.notes ? `${draft.notes} ` : ''}[Ref: ${documentId}]`,
+      staff_name: draft.staffName
+    });
+
+    setRecentTransactions([{
+      id: txId,
+      name: draft.stoveName,
+      stove_id: draft.stoveId,
+      type: 'Sale',
+      qty: draft.qty,
+      price: draft.price ? `${draft.price.toLocaleString()} UGX` : '0 UGX',
+      time: 'Just now',
+      status: 'pending',
+      staff_name: draft.staffName,
+      created_by_name: user?.name || 'Staff Member'
+    }, ...recentTransactions]);
+
+    setTxDocumentDraft({ ...draft, transactionId: txId });
+    setTxStoveId('');
+    setTxQty(1);
+    setTxPrice('');
+    setTxNotes('');
+    setTxStaffName('');
+    loadData();
+    return txId;
   };
 
   const handleCancelTransaction = async (trx) => {
@@ -769,6 +1171,11 @@ function App() {
   };
 
   const handleConfirmTransaction = async (trx) => {
+    if (user?.role !== 'admin') {
+      setErrorMsg('Only an administrator can confirm transactions.');
+      setTimeout(() => setErrorMsg(''), 3000);
+      return;
+    }
     try {
       await axios.put(`http://localhost:5000/api/transactions/${trx.id}/confirm`);
       
@@ -792,6 +1199,19 @@ function App() {
   const totalRevenueToday = recentTransactions.filter(t => t.type === 'Sale').reduce((sum, t) => sum + Number(t.raw_price || 0), 0);
   const totalExpenseToday = expenses.filter(e => e.type !== 'income').reduce((sum, e) => sum + Number(e.amount || 0), 0);
   const totalProfitToday = totalRevenueToday - totalExpenseToday;
+  const salesTransactionsToday = recentTransactions.filter((transaction) => transaction.type === 'Sale');
+  const salesUnitsToday = salesTransactionsToday.reduce((sum, transaction) => sum + Number(transaction.qty || 0), 0);
+  const todayLabel = date === new Date().toISOString().slice(0, 10) ? 'today' : `on ${date}`;
+  const activeBranchName = branches.find((branch) => Number(branch.branch_id) === Number(branchId))?.name || `Branch ${branchId}`;
+  const formattedStockDate = new Date(`${date}T00:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  const branchComparisonData = branches.map((branch) => {
+    const sales = branchSales.find((entry) => Number(entry.branch_id) === Number(branch.branch_id));
+    return {
+      ...branch,
+      revenue: Number(sales?.revenue || 0),
+      unitsSold: Number(sales?.units_sold || 0)
+    };
+  });
 
   const escapeCsvValue = (value) => {
     const stringValue = String(value ?? '');
@@ -874,29 +1294,31 @@ function App() {
     createCsvReport(`kira-monthly-sales-${date}.csv`, rows.length ? rows : [{ Period: 'No sales data', UnitsSold: 0, RevenueUGX: 0, Transactions: 0 }]);
   };
 
-  const salesWeekData = [
-    { label: 'Mon', value: Math.max(1, Math.round((totalRevenueToday || 120000) / 8 * 0.75)) },
-    { label: 'Tue', value: Math.max(1, Math.round((totalRevenueToday || 120000) / 8 * 0.96)) },
-    { label: 'Wed', value: Math.max(1, Math.round((totalRevenueToday || 120000) / 8 * 1.18)) },
-    { label: 'Thu', value: Math.max(1, Math.round((totalRevenueToday || 120000) / 8 * 1.02)) },
-    { label: 'Fri', value: Math.max(1, Math.round((totalRevenueToday || 120000) / 8 * 1.35)) },
-    { label: 'Sat', value: Math.max(1, Math.round((totalRevenueToday || 120000) / 8 * 1.44)) },
-    { label: 'Sun', value: Math.max(1, Math.round((totalRevenueToday || 120000) / 8 * 1.10)) },
-  ];
-
-  const salesMonthData = [
-    { label: 'Jan', value: Math.max(1, Math.round((totalRevenueToday || 150000) * 0.9)) },
-    { label: 'Feb', value: Math.max(1, Math.round((totalRevenueToday || 150000) * 1.12)) },
-    { label: 'Mar', value: Math.max(1, Math.round((totalRevenueToday || 150000) * 1.18)) },
-    { label: 'Apr', value: Math.max(1, Math.round((totalRevenueToday || 150000) * 1.25)) },
-    { label: 'May', value: Math.max(1, Math.round((totalRevenueToday || 150000) * 1.38)) },
-    { label: 'Jun', value: Math.max(1, Math.round((totalRevenueToday || 150000) * 1.48)) },
-  ];
+  const selectedAnalyticsDate = new Date(`${date}T00:00:00`);
+  const formatAnalyticsDate = (value) => `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
+  const salesWeekData = Array.from({ length: 7 }, (_, index) => {
+    const day = new Date(selectedAnalyticsDate);
+    day.setDate(day.getDate() - (6 - index));
+    const period = formatAnalyticsDate(day);
+    return {
+      label: day.toLocaleDateString('en-GB', { weekday: 'short' }),
+      value: Number(salesTrends.daily.find((entry) => entry.period === period)?.revenue || 0)
+    };
+  });
+  const firstMonth = new Date(selectedAnalyticsDate.getFullYear(), selectedAnalyticsDate.getMonth() - 5, 1);
+  const salesMonthData = Array.from({ length: 6 }, (_, index) => {
+    const month = new Date(firstMonth.getFullYear(), firstMonth.getMonth() + index, 1);
+    const period = `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, '0')}`;
+    return {
+      label: month.toLocaleDateString('en-GB', { month: 'short' }),
+      value: Number(salesTrends.monthly.find((entry) => entry.period === period)?.revenue || 0)
+    };
+  });
 
   const pieSegments = [
-    { label: 'Sales', value: Math.max(totalRevenueToday, 1), color: '#2E7D32' },
-    { label: 'Expenses', value: Math.max(totalExpenseToday, 1), color: '#EF4444' },
-    { label: 'Profit', value: Math.max(totalProfitToday, 1), color: '#F59E0B' },
+    { label: 'Sales', value: totalRevenueToday, color: '#2E7D32' },
+    { label: 'Expenses', value: totalExpenseToday, color: '#EF4444' },
+    { label: 'Profit', value: Math.max(totalProfitToday, 0), color: '#F59E0B' },
   ];
 
   const pieTotal = pieSegments.reduce((sum, item) => sum + item.value, 0) || 1;
@@ -910,12 +1332,29 @@ function App() {
     }).join(', ')})`;
   })();
 
+  if (sharedReceiptToken) {
+    if (sharedReceiptLoading) return <main className="p-8 text-center text-slate-700">Loading receipt...</main>;
+    if (sharedReceiptError || !sharedReceipt) return <main className="p-8 text-center text-slate-700">{sharedReceiptError || 'Receipt not found.'}</main>;
+    return <SharedReceiptPage receipt={sharedReceipt} />;
+  }
+
   if (!isAuthenticated) {
     return <Login onLogin={handleLogin} error={loginError} />;
   }
 
   return (
     <div className="font-body-md text-body-md antialiased min-h-screen flex bg-background">
+      {showWelcome && (
+        <div className="welcome-screen" role="status" aria-live="polite">
+          <div className="welcome-content">
+            <div className="welcome-logo">
+              <FuegoLogo />
+            </div>
+            <h1>Welcome to Fuego Uganda</h1>
+            <p>{user?.name || user?.username ? `Good to have you, ${user.name || user.username}.` : 'Your workspace is ready.'}</p>
+          </div>
+        </div>
+      )}
       {mobileMenuOpen && (
         <div
           className="md:hidden fixed inset-0 bg-black/50 z-[70] backdrop-blur-sm"
@@ -926,7 +1365,7 @@ function App() {
       <nav className={`flex flex-col py-lg bg-surface text-on-surface-variant h-full w-80 rounded-r-xl border-r border-outline-variant shadow-md fixed inset-y-0 left-0 z-[80] transition-transform duration-300 ${mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'} md:translate-x-0`}>
         <div className="px-lg pb-lg border-b border-outline-variant mb-4 flex items-center gap-4">
           <div className="flex-shrink-0 pt-2">
-            <FuegoLogo scale={0.7} />
+            <FuegoLogo scale={0.8} />
           </div>
           <div>
             <h2 className="font-headline-md text-headline-md font-bold text-secondary">Fuego Uganda Limited</h2>
@@ -1039,7 +1478,7 @@ function App() {
             <span className="material-symbols-outlined">menu</span>
           </button>
           <div className="flex items-center">
-            <FuegoLogo scale={0.6} />
+            <FuegoLogo scale={0.8} />
           </div>
         </header>
 
@@ -1065,7 +1504,11 @@ function App() {
                     onChange={e => setBranchId(e.target.value)} 
                     className="bg-transparent border-0 text-xl md:text-2xl text-white font-bold p-0 py-1 focus:ring-0 cursor-pointer animate-none w-full"
                   >
-                    <option value="1" className="text-slate-800">Branch 1 (Kira)</option>
+                    {branches.map((branch) => (
+                      <option key={branch.branch_id} value={branch.branch_id} className="text-slate-800">
+                        {branch.branch_id === 1 ? 'Branch 1 (Kira)' : `Branch ${branch.branch_id} (${branch.name})`}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -1276,8 +1719,18 @@ function App() {
                     )}
                   </div>
                   
-                  {recentTransactions.length === 0 ? (
-                    <p className="font-body-md text-body-md text-on-surface-variant/80">No transactions logged yet.</p>
+                  {loading ? (
+                    <div className="animate-pulse rounded-xl border border-outline-variant/60 bg-surface-container-lowest p-5" role="status">Loading today’s activity…</div>
+                  ) : recentTransactions.length === 0 ? (
+                    <div className="flex flex-col items-start gap-3 rounded-xl border border-dashed border-outline-variant bg-surface-container-lowest p-6 sm:flex-row sm:items-center sm:justify-between">
+                      <div>
+                        <p className="font-label-md text-label-md font-semibold text-on-surface">No sales yet today</p>
+                        <p className="mt-1 text-sm text-on-surface-variant">Start the day’s record by entering a sale for {activeBranchName}.</p>
+                      </div>
+                      <button onClick={() => { setActiveTab('transaction'); setTxType('sale'); }} className="inline-flex h-10 shrink-0 items-center gap-2 rounded-lg bg-secondary px-4 font-semibold text-white hover:bg-secondary/95">
+                        <span className="material-symbols-outlined text-[18px]">add</span> Record sale
+                      </button>
+                    </div>
                   ) : (
                     <div className="divide-y divide-outline-variant bg-surface-container-lowest border border-outline-variant/60 rounded-xl p-4 shadow-sm max-h-[300px] overflow-y-auto no-scrollbar">
                       {recentTransactions.slice(0, 5).map((trx, idx) => (
@@ -1317,6 +1770,37 @@ function App() {
                   )}
                 </div>
 
+                <section className="rounded-xl border border-outline-variant/60 bg-surface-container-lowest p-5 shadow-sm">
+                  <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <h3 className="font-headline-sm text-headline-sm font-bold text-on-surface">Day close · {activeBranchName}</h3>
+                      <p className="mt-1 text-sm text-on-surface-variant">Compare counted cash with recorded sales for {date}.</p>
+                    </div>
+                    {dayClose?.closed_at && <span className="text-xs font-semibold text-emerald-700">Saved {new Date(dayClose.closed_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>}
+                  </div>
+                  {dayCloseLoading ? (
+                    <p className="animate-pulse py-4 text-sm text-on-surface-variant" role="status">Loading day-close figures…</p>
+                  ) : (
+                    <div className="grid gap-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+                      <div>
+                        <p className="text-xs font-semibold uppercase text-on-surface-variant">Recorded sales</p>
+                        <p className="mt-1 text-xl font-bold text-on-surface">UGX {Number(dayClose?.recorded_sales || 0).toLocaleString()}</p>
+                      </div>
+                      <label className="text-xs font-semibold uppercase text-on-surface-variant">Cash counted (UGX)
+                        <input type="number" min="0" value={countedCash} onChange={(event) => setCountedCash(event.target.value)} placeholder="Enter counted cash" className="mt-1 h-10 w-full rounded-lg border border-outline-variant bg-surface-container-lowest px-3 text-sm font-medium text-on-surface" />
+                      </label>
+                      <button onClick={saveDayClose} disabled={savingDayClose || dayCloseLoading} className="h-10 rounded-lg bg-secondary px-4 font-semibold text-white hover:bg-secondary/95 disabled:opacity-50">
+                        {savingDayClose ? 'Saving…' : dayClose?.counted_cash !== null && dayClose?.counted_cash !== undefined ? 'Update close' : 'Save close'}
+                      </button>
+                      {dayClose?.counted_cash !== null && dayClose?.counted_cash !== undefined && (
+                        <p className={`text-sm font-bold sm:col-span-3 ${Number(dayClose.variance) === 0 ? 'text-emerald-700' : Number(dayClose.variance) > 0 ? 'text-amber-700' : 'text-red-700'}`}>
+                          Variance: {Number(dayClose.variance) > 0 ? '+' : ''}UGX {Number(dayClose.variance).toLocaleString()} {Number(dayClose.variance) === 0 ? '· Balanced' : Number(dayClose.variance) > 0 ? '· Over' : '· Short'}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </section>
+
               </div>
             )}
 
@@ -1329,18 +1813,10 @@ function App() {
                     <div>
                       <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Inventory Management</h1>
                       <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                        Edit opening, received, or closing stock and save your changes for the selected branch and date.
+                        Update each model’s opening and received stock. Closing stock updates automatically.
                       </p>
                     </div>
-                    {user?.role === 'admin' && (
-                      <button 
-                        onClick={handleSaveInventory}
-                        className="flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm shadow-blue-600/20 hover:bg-blue-700"
-                      >
-                        <span className="material-symbols-outlined text-[16px]">save</span>
-                        Save all changes
-                      </button>
-                    )}
+                    {inventoryDirty && <span className="shrink-0 rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-900">Unsaved changes</span>}
                   </div>
 
                   {/* ONE outer card = the whole workspace, table + detail live inside it together */}
@@ -1349,9 +1825,9 @@ function App() {
                     <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 px-5 py-3.5">
                       <div className="flex items-center gap-2">
                         <span className="material-symbols-outlined text-[16px] text-blue-600 dark:text-blue-400">layers</span>
-                        <span className="text-sm font-semibold text-slate-900 dark:text-white">Stove Models</span>
+                        <span className="text-sm font-semibold text-slate-900 dark:text-white">Stock by model</span>
                         <span className="rounded-full bg-blue-50 dark:bg-blue-900/40 px-2.5 py-0.5 text-xs font-medium text-blue-700 dark:text-blue-300">
-                          {inventory.length} models loaded
+                          {inventory.length} models · {formattedStockDate}
                         </span>
                       </div>
                       {user?.role === 'admin' && (
@@ -1366,43 +1842,55 @@ function App() {
                     </div>
 
                     {/* Grid lives INSIDE the same card — divided by one shared border, not two separate boxes */}
-                    <div className="grid grid-cols-1 md:grid-cols-[1fr_320px]">
+                    <div className="grid grid-cols-1">
                       {/* Table half — NO fixed-width columns anywhere, so nothing is ever forced to
                           overflow sideways. Each row is a flex container that WRAPS its content onto
                           a second line on narrow screens instead of scrolling. */}
-                      <div className="border-b border-slate-200 dark:border-slate-700 md:border-b-0 md:border-r">
-                        <div className="hidden px-5 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400 sm:block">
-                          Model / price
-                        </div>
-                        <div>
+                      <div className="overflow-x-auto border-b border-slate-200 dark:border-slate-700">
+                        <div className="min-w-[900px]">
+                          <div className="grid grid-cols-[minmax(260px,1fr)_130px_130px_130px_145px] items-center gap-3 border-b border-slate-200 bg-slate-50 px-5 py-3 text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:border-slate-700 dark:bg-slate-800/50 dark:text-slate-400">
+                            <span>Model</span><span className="text-center">Opening</span><span className="text-center">Received</span><span className="text-center">Closing</span><span className="text-right">Price</span>
+                          </div>
+                          {inventory.length === 0 && (
+                            <div className="flex flex-col items-start gap-3 px-5 py-10 sm:flex-row sm:items-center sm:justify-between">
+                              <p className="text-sm text-slate-500">{loading ? 'Loading stock records…' : 'No stock models found for this branch.'}</p>
+                              {!loading && user?.role === 'admin' && <button onClick={() => setShowAddProduct(true)} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white">Add product</button>}
+                            </div>
+                          )}
                           {inventory.map((m) => {
                             const isSelected = selectedStove && selectedStove.stove_id === m.stove_id;
+                            const closingStock = Number(m.closing_stock ?? m.opening_stock ?? 0);
+                            const isLowStock = closingStock <= 5;
+                            const displayName = m.name.replace(/\bMidium\b/i, 'Medium');
                             return (
-                              <button
+                              <div
                                 key={m.stove_id}
-                                onClick={() => setSelectedStove(m)}
-                                className={`flex w-full flex-wrap items-center justify-between gap-y-2 border-l-[3px] px-5 py-3 text-left transition-colors ${
+                                onClick={(event) => {
+                                  if (!event.target.closest('input, button, label')) {
+                                    setSelectedStove(m);
+                                    setEditingPrice(false);
+                                  }
+                                }}
+                                className={`grid min-w-[900px] grid-cols-[minmax(260px,1fr)_130px_130px_130px_145px] items-center gap-3 border-l-[3px] border-b border-slate-100 px-5 py-3 text-left transition-colors dark:border-slate-800 ${
                                   isSelected
                                     ? "border-l-blue-600 bg-blue-50/60 dark:bg-blue-900/20"
                                     : "border-l-transparent hover:bg-slate-50 dark:hover:bg-slate-800/30"
                                 }`}
                               >
-                                {/* Left cluster: icon + name + price. min-w-0 lets the text truncate
-                                    instead of pushing the row wider than its container. */}
                                 <div className="flex min-w-0 items-center gap-3">
                                   <div
-                                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-lg relative overflow-hidden group ${
+                                    className={`group relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg ${
                                       isSelected ? "bg-blue-600 text-white" : "bg-blue-50 dark:bg-slate-800 text-blue-600 dark:text-blue-400"
                                     }`}
                                   >
                                     {m.image_url ? (
-                                      <img src={`http://localhost:5000${m.image_url}`} alt={m.name} className="w-full h-full object-cover" />
+                                      <img src={`http://localhost:5000${m.image_url}`} alt={displayName} className="h-full w-full object-cover" />
                                     ) : (
-                                      <span className="material-symbols-outlined text-[18px]">local_fire_department</span>
+                                      <span className="material-symbols-outlined text-[20px]">local_fire_department</span>
                                     )}
                                     {user?.role === 'admin' && (
-                                      <label className="absolute inset-0 bg-black/50 hidden group-hover:flex items-center justify-center cursor-pointer opacity-0 group-hover:opacity-100 transition-opacity" onClick={(e) => e.stopPropagation()}>
-                                        <span className="material-symbols-outlined text-white text-[16px]">upload</span>
+                                      <label className="absolute inset-0 hidden cursor-pointer items-center justify-center bg-black/60 opacity-0 transition-opacity group-hover:flex group-hover:opacity-100" onClick={(e) => e.stopPropagation()} title="Upload product photo">
+                                        <span className="material-symbols-outlined text-[16px] text-white">upload</span>
                                         <input type="file" accept="image/*" className="hidden" onChange={(e) => {
                                           if (e.target.files && e.target.files[0]) {
                                             handleImageUpload(m.stove_id, e.target.files[0]);
@@ -1412,48 +1900,23 @@ function App() {
                                     )}
                                   </div>
                                   <div className="min-w-0">
-                                    <div className="truncate text-sm font-semibold text-slate-900 dark:text-white">
-                                      {m.name}
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="truncate text-sm font-semibold text-slate-900 dark:text-white">{displayName}</span>
+                                      {isLowStock && <span className="rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-800 dark:bg-red-950 dark:text-red-200">Low stock · {closingStock}</span>}
+                                      {!m.image_url && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950 dark:text-amber-200">Photo needed</span>}
+                                      {m.name.toLowerCase() === 'ekyot' && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950 dark:text-amber-200">Review test item</span>}
                                     </div>
-                                    <div className="truncate text-xs text-slate-500 dark:text-slate-400">{Number(m.price).toLocaleString()} UGX</div>
                                   </div>
                                 </div>
-
-                                {/* Opening stock badge just sits at the row's natural width — no
-                                    fixed pixel column reserved for it, so it flows with the content
-                                    and wraps under the name on very narrow screens. */}
-                                <div onClick={(e) => {
-                                  // Prevent row selection if clicking the input itself
-                                  if(e.target.tagName === 'INPUT') e.stopPropagation();
-                                }}>
-                                  {user?.role === 'admin' ? (
-                                    <div className={`ml-11 flex items-center gap-2 shrink-0 rounded-md border px-2.5 py-1 text-sm sm:ml-0 ${
-                                      isSelected
-                                        ? "border-blue-300 dark:border-blue-700 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-400"
-                                        : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300"
-                                    }`}>
-                                      <span>Opening:</span>
-                                      <input 
-                                        type="number"
-                                        className="w-12 bg-transparent outline-none font-semibold text-right"
-                                        value={m.opening_stock || 0}
-                                        min="0"
-                                        onChange={(e) => handleStockChange(m.stove_id, 'opening_stock', e.target.value)}
-                                      />
-                                    </div>
-                                  ) : (
-                                    <span
-                                      className={`ml-11 shrink-0 rounded-md border px-2.5 py-1 text-sm sm:ml-0 ${
-                                        isSelected
-                                          ? "border-blue-300 dark:border-blue-700 bg-white dark:bg-slate-900 font-semibold text-blue-700 dark:text-blue-400"
-                                          : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300"
-                                      }`}
-                                    >
-                                      Opening: {m.opening_stock || 0}
-                                    </span>
-                                  )}
-                                </div>
-                              </button>
+                                {user?.role === 'admin' ? (
+                                  <input type="number" min="0" step="1" aria-label={`${displayName} opening stock`} value={m.opening_stock ?? 0} onClick={(event) => event.stopPropagation()} onChange={(event) => handleStockChange(m.stove_id, 'opening_stock', event.target.value)} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-center text-base font-semibold tabular-nums text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200 dark:border-slate-600 dark:bg-slate-950 dark:text-white" />
+                                ) : <span className="text-center font-semibold tabular-nums text-slate-800 dark:text-white">{m.opening_stock ?? 0}</span>}
+                                {user?.role === 'admin' ? (
+                                  <input type="number" min="0" step="1" aria-label={`${displayName} received stock`} value={m.received_stock ?? 0} onClick={(event) => event.stopPropagation()} onChange={(event) => handleStockChange(m.stove_id, 'received_stock', event.target.value)} className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-center text-base font-semibold tabular-nums text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200 dark:border-slate-600 dark:bg-slate-950 dark:text-white" />
+                                ) : <span className="text-center font-semibold tabular-nums text-slate-800 dark:text-white">{m.received_stock ?? 0}</span>}
+                                <span className={`mx-auto min-w-16 rounded-lg px-3 py-2 text-center text-base font-bold tabular-nums ${isLowStock ? 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-200' : 'bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-white'}`}>{closingStock}</span>
+                                <span className="text-right text-sm font-medium tabular-nums text-slate-700 dark:text-slate-300">UGX {Number(m.price).toLocaleString()}</span>
+                              </div>
                             );
                           })}
                         </div>
@@ -1463,14 +1926,15 @@ function App() {
                           highlight color matching the selected row instead of a disconnected floating panel */}
                       {selectedStove && (() => {
                         const closing = selectedStove.closing_stock !== undefined ? selectedStove.closing_stock : (selectedStove.opening_stock || 0);
-                        const netFlow = closing - (selectedStove.opening_stock || 0);
+                        const changeToday = closing - (selectedStove.opening_stock || 0);
+                        const selectedDateLabel = new Date(`${date}T00:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
                         return (
                           <div className="flex flex-col bg-slate-50/40 dark:bg-slate-800/20">
                             <div className="border-b border-slate-200 dark:border-slate-700 px-5 py-4">
                               <div className="flex items-center gap-3">
                                 <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white relative overflow-hidden group">
                                   {selectedStove.image_url ? (
-                                    <img src={`http://localhost:5000${selectedStove.image_url}`} alt={selectedStove.name} className="w-full h-full object-cover" />
+                                          <img src={`http://localhost:5000${selectedStove.image_url}`} alt={selectedStove.name.replace(/\bMidium\b/i, 'Medium')} className="w-full h-full object-cover" />
                                   ) : (
                                     <span className="material-symbols-outlined text-[20px]">local_fire_department</span>
                                   )}
@@ -1492,7 +1956,7 @@ function App() {
                                         <input 
                                           type="text" 
                                           className="text-sm font-bold text-slate-900 dark:text-white bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md focus:border-blue-500 outline-none w-full px-2 py-1 transition-colors pr-6 shadow-sm"
-                                          defaultValue={selectedStove.name}
+                                          defaultValue={selectedStove.name.replace(/\bMidium\b/i, 'Medium')}
                                           onBlur={(e) => {
                                             if (e.target.value !== selectedStove.name) {
                                               handleStoveUpdate(selectedStove.stove_id, e.target.value, selectedStove.raw_price || selectedStove.price);
@@ -1502,63 +1966,28 @@ function App() {
                                         />
                                         <span className="material-symbols-outlined absolute right-1.5 top-1/2 -translate-y-1/2 text-[14px] text-slate-400 pointer-events-none group-hover:text-blue-500">edit</span>
                                       </div>
-                                      <div className="relative group flex items-center gap-1 w-32">
-                                        <div className="relative flex-1">
-                                          <input 
-                                            type="number" 
-                                            min="0"
-                                            max="99999999.99"
-                                            step="0.01"
-                                            className="text-xs font-semibold text-slate-900 dark:text-white bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md focus:border-blue-500 outline-none w-full px-2 py-1 transition-colors pr-5 shadow-sm"
-                                            defaultValue={Number(selectedStove.price).toFixed(2)}
-                                            onBlur={(e) => {
-                                              if (Number(e.target.value) !== Number(selectedStove.price)) {
-                                                handleStoveUpdate(selectedStove.stove_id, selectedStove.name, e.target.value);
-                                              }
-                                            }}
-                                            title="Edit stove price"
-                                          />
-                                          <span className="material-symbols-outlined absolute right-1 top-1/2 -translate-y-1/2 text-[12px] text-slate-400 pointer-events-none group-hover:text-blue-500">edit</span>
-                                        </div>
-                                        <span className="text-xs font-bold text-slate-500 dark:text-slate-400">UGX</span>
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">Price: UGX {Number(selectedStove.price).toLocaleString()}</span>
+                                        {!editingPrice ? (
+                                          <button type="button" onClick={() => { setPriceDraft(String(selectedStove.price)); setEditingPrice(true); }} className="rounded border border-slate-300 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-800">Edit price</button>
+                                        ) : (
+                                          <div className="flex flex-wrap items-center gap-2">
+                                            <input type="number" min="0" max="99999999.99" step="0.01" value={priceDraft} onChange={(event) => setPriceDraft(event.target.value)} aria-label="New unit price in UGX" className="h-10 w-40 rounded-lg border border-slate-300 bg-white px-3 text-base font-semibold tabular-nums text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-200 dark:border-slate-600 dark:bg-slate-950 dark:text-white" />
+                                            <button type="button" onClick={() => { handleStoveUpdate(selectedStove.stove_id, selectedStove.name, priceDraft); setEditingPrice(false); }} className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-bold text-white hover:bg-blue-700">Save price</button>
+                                            <button type="button" onClick={() => setEditingPrice(false)} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-800">Cancel</button>
+                                          </div>
+                                        )}
                                       </div>
                                     </>
                                   ) : (
                                     <>
-                                      <div className="text-sm font-bold text-slate-900 dark:text-white">{selectedStove.name}</div>
+                                      <div className="text-sm font-bold text-slate-900 dark:text-white">{selectedStove.name.replace(/\bMidium\b/i, 'Medium')}</div>
                                       <div className="text-xs text-slate-500 dark:text-slate-400">{Number(selectedStove.price).toLocaleString()} UGX</div>
                                     </>
                                   )}
                                 </div>
                               </div>
-                              <div className="mt-3 flex items-end gap-2">
-                                {user?.role === 'admin' ? (
-                                  <input
-                                    type="number"
-                                    className="text-3xl font-bold text-slate-900 dark:text-white bg-transparent border-b border-slate-300 dark:border-slate-600 w-24 outline-none"
-                                    value={closing}
-                                    min="0"
-                                    onChange={(e) => handleStockChange(selectedStove.stove_id, 'closing_stock', e.target.value)}
-                                  />
-                                ) : (
-                                  <span className="text-3xl font-bold text-slate-900 dark:text-white">{closing}</span>
-                                )}
-                                <span className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-400">
-                                  closing
-                                </span>
-                              </div>
-                              {user?.role === 'admin' && (
-                                <div className="mt-3 flex items-center gap-2">
-                                  <span className="text-sm font-medium text-slate-500 dark:text-slate-400">Received Stock:</span>
-                                  <input
-                                    type="number"
-                                    className="text-sm font-bold text-slate-900 dark:text-white bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 w-20 outline-none"
-                                    value={selectedStove.received_stock || 0}
-                                    min="0"
-                                    onChange={(e) => handleStockChange(selectedStove.stove_id, 'received_stock', e.target.value)}
-                                  />
-                                </div>
-                              )}
+                              <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">Opening and Received are editable in the table. Closing is calculated automatically.</p>
                               {user?.role === 'admin' && (
                                 <div className="mt-4 border-t border-slate-200 pt-3 dark:border-slate-700">
                                   {selectedStove.inventory_record_id ? (
@@ -1569,57 +1998,53 @@ function App() {
                                       className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 px-3 py-2 text-xs font-semibold text-red-600 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-red-900 dark:hover:bg-red-950/40"
                                     >
                                       <span className="material-symbols-outlined text-[16px]">delete</span>
-                                      {deletingStockRecord ? 'Deleting...' : `Delete ${date} stock record`}
+                                          {deletingStockRecord ? 'Deleting...' : `Delete ${selectedDateLabel} stock record`}
                                     </button>
                                   ) : (
                                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                                      No saved stock record for this stove on {date}. Save changes to create one.
+                                      Not counted yet for {selectedDateLabel}. Save changes to create this record.
                                     </p>
                                   )}
                                 </div>
                               )}
                             </div>
 
-                            <div className="grid grid-cols-2 divide-x divide-slate-200 dark:divide-slate-700 border-b border-slate-200 dark:border-slate-700">
+                            <div className="grid grid-cols-2 divide-x divide-slate-200 border-b border-slate-200 dark:divide-slate-700 dark:border-slate-700">
                               <div className="px-5 py-3.5">
-                                <div className="text-[11px] font-medium uppercase tracking-wide text-slate-400">
-                                  Opening
-                                </div>
+                                <div className="text-[11px] font-medium uppercase tracking-wide text-slate-400">Opening stock</div>
                                 <div className="mt-1 text-lg font-bold text-slate-900 dark:text-white">{selectedStove.opening_stock || 0}</div>
-                                <div className="text-[11px] text-slate-400">Starting level</div>
                               </div>
                               <div className="px-5 py-3.5">
-                                <div className="flex items-center gap-1 text-[11px] font-medium uppercase tracking-wide text-slate-400">
-                                  <span className="material-symbols-outlined text-[11px]">north_east</span>
-                                  Net flow
-                                </div>
+                                <div className="text-[11px] font-medium uppercase tracking-wide text-slate-400">Change today</div>
                                 <div
                                   className={`mt-1 text-lg font-bold ${
-                                    netFlow < 0 ? "text-red-600" : netFlow > 0 ? "text-emerald-600" : "text-slate-900 dark:text-white"
+                                    changeToday < 0 ? "text-red-600" : changeToday > 0 ? "text-emerald-600" : "text-slate-900 dark:text-white"
                                   }`}
                                 >
-                                  {netFlow > 0 ? "+" : ""}
-                                  {netFlow}
+                                  {changeToday > 0 ? "+" : ""}{changeToday}
                                 </div>
-                                <div className="text-[11px] text-slate-400">Today's change</div>
                               </div>
                             </div>
 
                             <div className="flex-1 px-5 py-4">
-                              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
-                                <span className="material-symbols-outlined text-[13px]">schedule</span>
-                                Logged movement
-                              </div>
-                              <p className="mt-2 text-xs leading-relaxed text-slate-500">
-                                Auto-calculated closing stock level verified.
-                              </p>
-                              <p className="mt-2 text-[11px] text-slate-400">Recorded for {date}</p>
+                              <p className="text-xs text-slate-500">Stock date: {selectedDateLabel}</p>
                             </div>
                           </div>
                         );
                       })()}
                     </div>
                   </div>
+                  {user?.role === 'admin' && (
+                    <div className="sticky bottom-0 z-20 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white/95 p-3 shadow-lg backdrop-blur dark:border-slate-700 dark:bg-slate-900/95">
+                      <p className={`flex items-center gap-2 text-sm font-semibold ${inventoryDirty ? 'text-amber-800 dark:text-amber-300' : 'text-emerald-700 dark:text-emerald-300'}`} role="status" aria-live="polite">
+                        <span className="material-symbols-outlined text-[18px]">{inventoryDirty ? 'edit_note' : 'check_circle'}</span>
+                        {inventoryDirty ? 'Unsaved changes · draft kept on this device' : 'All stock changes saved'}
+                      </p>
+                      <button type="button" onClick={handleSaveInventory} disabled={!inventoryDirty || savingInventory || loading} className="inline-flex h-11 items-center gap-2 rounded-lg bg-blue-600 px-5 text-sm font-bold text-white shadow-sm hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">
+                        <span className="material-symbols-outlined text-[18px]">save</span>{savingInventory ? 'Saving…' : 'Save changes'}
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -1728,13 +2153,101 @@ function App() {
                       </div>
                     )}
 
+                    {txDocumentChoiceOpen && txType === 'sale' && (
+                      <div id="sale-document-overlay" className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="sale-document-title">
+                        <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto overscroll-contain rounded-xl border border-outline-variant/60 bg-surface-container-lowest p-5 shadow-2xl sm:p-6">
+                          <div className="mb-4 flex items-start justify-between gap-4">
+                            <div>
+                              <p className="mb-1 text-xs font-bold uppercase tracking-wide text-secondary">Pending sale</p>
+                              <h2 id="sale-document-title" className="text-xl font-bold text-on-surface">Create Receipt or Quotation</h2>
+                              <p className="mt-1 text-sm text-on-surface-variant">Pre-filled from the transaction. Review it before recording.</p>
+                            </div>
+                            <button type="button" onClick={() => setTxDocumentChoiceOpen(false)} className="rounded-lg p-2 text-on-surface-variant hover:bg-surface-container" aria-label="Close">
+                              <span className="material-symbols-outlined">close</span>
+                            </button>
+                          </div>
+
+                          <div className="mb-4 grid grid-cols-2 gap-2">
+                            <button type="button" onClick={() => setQDocType('receipt')} className={`flex h-12 items-center justify-center gap-2 rounded-lg border font-semibold ${qDocType === 'receipt' ? 'border-secondary bg-secondary/10 text-secondary' : 'border-outline-variant/70 text-on-surface'}`}>
+                              <span className="material-symbols-outlined">receipt</span> Receipt
+                            </button>
+                            <button type="button" onClick={() => setQDocType('quotation')} className={`flex h-12 items-center justify-center gap-2 rounded-lg border font-semibold ${qDocType === 'quotation' ? 'border-secondary bg-secondary/10 text-secondary' : 'border-outline-variant/70 text-on-surface'}`}>
+                              <span className="material-symbols-outlined">description</span> Quotation
+                            </button>
+                          </div>
+
+                          <label className="mb-3 block text-sm font-semibold text-on-surface">Stove model
+                            <select
+                              value={txDocumentDraft?.stoveId || ''}
+                              onChange={(event) => {
+                                const stoveId = Number(event.target.value);
+                                const model = inventory.find((item) => item.stove_id === stoveId);
+                                if (!model) return;
+                                setTxDocumentDraft((draft) => ({ ...draft, stoveId, stoveName: model.name, price: Number(model.price) || draft.price }));
+                                setQItems((items) => items.map((item, index) => index === 0
+                                  ? { ...item, item: model.name, price: Number(model.price) || item.price }
+                                  : item));
+                                setTxStoveId(String(stoveId));
+                                setTxPrice(String(model.price));
+                              }}
+                              className="mt-1 h-11 w-full rounded-lg border border-outline-variant px-3 text-on-surface outline-none focus:ring-1 focus:ring-secondary"
+                            >
+                              <option value="">Select a stove model...</option>
+                              {inventory.map((model) => (
+                                <option key={model.stove_id} value={model.stove_id}>{model.name} - UGX {Number(model.price).toLocaleString()}</option>
+                              ))}
+                            </select>
+                          </label>
+
+                          <div className="grid gap-3 sm:grid-cols-2">
+                            <label className="text-sm font-semibold text-on-surface">Customer name
+                              <input value={qCustomer} onChange={(event) => setQCustomer(event.target.value)} className="mt-1 h-11 w-full rounded-lg border border-outline-variant px-3 text-on-surface outline-none focus:ring-1 focus:ring-secondary" />
+                            </label>
+                            <label className="text-sm font-semibold text-on-surface">Phone
+                              <input value={qPhone} onChange={(event) => setQPhone(event.target.value)} className="mt-1 h-11 w-full rounded-lg border border-outline-variant px-3 text-on-surface outline-none focus:ring-1 focus:ring-secondary" />
+                            </label>
+                            <label className="text-sm font-semibold text-on-surface sm:col-span-2">Address
+                              <input value={qAddress} onChange={(event) => setQAddress(event.target.value)} className="mt-1 h-11 w-full rounded-lg border border-outline-variant px-3 text-on-surface outline-none focus:ring-1 focus:ring-secondary" />
+                            </label>
+                          </div>
+
+                          <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                            <div className="text-sm sm:col-span-2"><span className="font-semibold text-on-surface">Item:</span> {qItems[0]?.item || txDocumentDraft?.stoveName}</div>
+                            <div className="text-sm"><span className="font-semibold text-on-surface">Qty:</span> {txQty} · <span className="font-semibold">UGX {Number(txPrice || 0).toLocaleString()}</span></div>
+                          </div>
+
+                          {qDocType === 'receipt' && (
+                            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                              <label className="text-sm font-semibold text-on-surface">Amount paid
+                                <input type="number" min="0" value={qAmountPaid} onChange={(event) => setQAmountPaid(event.target.value)} className="mt-1 h-11 w-full rounded-lg border border-outline-variant px-3 outline-none focus:ring-1 focus:ring-secondary" />
+                              </label>
+                              <label className="text-sm font-semibold text-on-surface">Payment method
+                                <select value={qPaymentMethod} onChange={(event) => setQPaymentMethod(event.target.value)} className="mt-1 h-11 w-full rounded-lg border border-outline-variant px-3 outline-none focus:ring-1 focus:ring-secondary"><option value="cash">Cash</option><option value="mtn">MTN Mobile Money</option><option value="airtel">Airtel Money</option></select>
+                              </label>
+                            </div>
+                          )}
+
+                          <label className="mt-4 block text-sm font-semibold text-on-surface">Notes
+                            <textarea value={qNotes} onChange={(event) => setQNotes(event.target.value)} rows={2} className="mt-1 w-full rounded-lg border border-outline-variant p-3 outline-none focus:ring-1 focus:ring-secondary resize-none" />
+                          </label>
+
+                          <div className="mt-5 flex justify-end gap-2">
+                            <button type="button" onClick={() => setTxDocumentChoiceOpen(false)} className="rounded-lg border border-outline-variant/70 px-5 py-2.5 font-semibold text-on-surface-variant">Cancel</button>
+                            <button type="button" onClick={confirmAndRecordTransactionDocument} disabled={savingDocument} className="rounded-lg bg-secondary px-5 py-2.5 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60">
+                              {savingDocument ? 'Saving…' : 'Confirm & Record'}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
                     <button
                       onClick={handleRecordTransaction}
                       className="flex items-center justify-center gap-2 h-12 bg-secondary text-white rounded-lg font-label-md text-label-md hover:bg-secondary/95 transition-all shadow-sm font-bold mt-2"
                       type="button"
                     >
                       <span className="material-symbols-outlined" style={{ fontSize: '18px' }}>send</span>
-                      Record Transaction
+                      {txType === 'sale' ? 'Create Document & Record Pending Sale' : 'Record Transaction'}
                     </button>
                   </div>
 
@@ -1842,6 +2355,7 @@ function App() {
                     )}
                   </div>
                 </div>
+
               </div>
             )}
 
@@ -1869,8 +2383,9 @@ function App() {
                             setQPhone("");
                             setQAddress("");
                             setQItems([createEmptyQItem()]);
-                            setQNotes("Thank you for your business.");
+                            setQNotes("");
                             setQAmountPaid("");
+                            setQPaymentMethod('cash');
                             setQView("editor");
                           }} 
                           className="flex items-center gap-2 px-4 py-2.5 rounded-lg border border-outline-variant/60 hover:bg-surface-container-low font-label-md text-label-md font-semibold text-on-surface transition-all"
@@ -1885,7 +2400,7 @@ function App() {
                             setQPhone("");
                             setQAddress("");
                             setQItems([createEmptyQItem()]);
-                            setQNotes("Valid for 14 days from date of issue.");
+                            setQNotes("");
                             setQAmountPaid("");
                             setQView("editor");
                           }} 
@@ -1896,6 +2411,12 @@ function App() {
                       </div>
                     </div>
 
+                    <div className="flex gap-1 border-b border-outline-variant/60" role="tablist" aria-label="Receipt views">
+                      <button role="tab" aria-selected={qListMode === 'documents'} onClick={() => setQListMode('documents')} className={`border-b-2 px-4 py-2 text-sm font-semibold ${qListMode === 'documents' ? 'border-secondary text-secondary' : 'border-transparent text-on-surface-variant'}`}>Documents</button>
+                      <button role="tab" aria-selected={qListMode === 'balances'} onClick={() => setQListMode('balances')} className={`border-b-2 px-4 py-2 text-sm font-semibold ${qListMode === 'balances' ? 'border-secondary text-secondary' : 'border-transparent text-on-surface-variant'}`}>Customer balances <span className="ml-1 rounded-full bg-red-100 px-2 py-0.5 text-xs text-red-800">{customerBalances.length}</span></button>
+                    </div>
+
+                    {qListMode === 'documents' ? (
                     <div className="bg-surface-container-lowest border border-outline-variant/60 rounded-xl overflow-hidden shadow-sm">
                       <div className="overflow-x-auto">
                         <table className="w-full border-collapse">
@@ -1952,11 +2473,85 @@ function App() {
                       </table>
                     </div>
                     </div>
+                    ) : (
+                      <section className="overflow-hidden rounded-xl border border-outline-variant/60 bg-surface-container-lowest shadow-sm">
+                        <div className="flex items-center justify-between border-b border-outline-variant/60 p-5">
+                          <div>
+                            <h2 className="font-title-md text-title-md font-bold text-on-surface">Customer balances</h2>
+                            <p className="mt-1 text-sm text-on-surface-variant">Outstanding amounts from unpaid and partially paid receipts.</p>
+                          </div>
+                          <strong className="text-right text-red-700">UGX {customerBalances.reduce((sum, item) => sum + item.balanceDue, 0).toLocaleString()} due</strong>
+                        </div>
+                        {customerBalances.length ? (
+                          <div className="overflow-x-auto">
+                            <table className="w-full border-collapse text-left">
+                              <thead className="bg-surface-container-low text-xs uppercase text-on-surface-variant"><tr><th className="px-5 py-3">Customer</th><th className="px-5 py-3">Phone</th><th className="px-5 py-3">Open receipts</th><th className="px-5 py-3 text-right">Balance due</th></tr></thead>
+                              <tbody className="divide-y divide-outline-variant/60">{customerBalances.map((balance) => (
+                                <tr key={balance.phone || balance.customer}>
+                                  <td className="px-5 py-4 font-semibold text-on-surface">{balance.customer}</td>
+                                  <td className="px-5 py-4 text-sm text-on-surface-variant">{balance.phone || '—'}</td>
+                                  <td className="px-5 py-4"><div className="flex flex-wrap gap-2">{balance.receipts.map((receipt) => (
+                                    <button key={receipt.id} onClick={() => { setQEditing(receipt); setQDocType('receipt'); setQView('preview'); }} className="rounded border border-outline-variant px-2 py-1 text-xs font-semibold text-secondary hover:bg-surface-container-low">{receipt.id}: UGX {receipt.balanceDue.toLocaleString()}</button>
+                                  ))}</div></td>
+                                  <td className="px-5 py-4 text-right font-bold text-red-700">UGX {balance.balanceDue.toLocaleString()}</td>
+                                </tr>
+                              ))}</tbody>
+                            </table>
+                          </div>
+                        ) : <p className="p-10 text-center text-sm text-on-surface-variant">No outstanding customer balances.</p>}
+                      </section>
+                    )}
                   </div>
                 )}
 
                 {qView === "editor" && (
                   <div className="max-w-3xl flex flex-col gap-6">
+                    {txDocumentDraft && (
+                      <div className="rounded-xl border-2 border-secondary/50 bg-secondary/5 p-5" role="group" aria-label="Choose sale document">
+                        <p className="mb-3 text-sm font-bold uppercase tracking-wide text-secondary">Choose document for this sale</p>
+                        <label className="mb-3 block text-sm font-semibold text-on-surface">
+                          Stove model
+                          <select
+                            value={txDocumentDraft.stoveId || ''}
+                            onChange={(event) => {
+                              const stoveId = Number(event.target.value);
+                              const model = inventory.find((item) => item.stove_id === stoveId);
+                              if (!model) return;
+                              setTxDocumentDraft((draft) => ({ ...draft, stoveId, stoveName: model.name, price: Number(model.price) || draft.price }));
+                              setQItems((items) => items.map((item, index) => index === 0
+                                ? { ...item, item: model.name, price: Number(model.price) || item.price }
+                                : item));
+                              setTxStoveId(String(stoveId));
+                              setTxPrice(String(model.price));
+                            }}
+                            className="mt-1 h-11 w-full rounded-lg border border-outline-variant bg-surface-container-lowest px-3 text-on-surface outline-none focus:ring-1 focus:ring-secondary"
+                          >
+                            <option value="">Select a stove model...</option>
+                            {inventory.map((model) => (
+                              <option key={model.stove_id} value={model.stove_id}>{model.name} - UGX {Number(model.price).toLocaleString()}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <div className="grid gap-3 sm:grid-cols-3">
+                          <button type="button" onClick={() => openTransactionDocument('quotation')} className={`flex min-h-28 flex-col items-start rounded-lg border p-4 text-left ${qDocType === 'quotation' && !qCreateBoth ? 'border-secondary bg-surface-container-lowest ring-2 ring-secondary/20' : 'border-outline-variant/70 bg-surface-container-lowest hover:border-secondary'}`}>
+                            <span className="material-symbols-outlined mb-3 text-secondary">description</span>
+                            <span className="font-bold text-on-surface">Quotation</span>
+                            <span className="mt-1 text-xs text-on-surface-variant">Create a formal quote</span>
+                          </button>
+                          <button type="button" onClick={() => openTransactionDocument('receipt')} className={`flex min-h-28 flex-col items-start rounded-lg border p-4 text-left ${qDocType === 'receipt' && !qCreateBoth ? 'border-secondary bg-surface-container-lowest ring-2 ring-secondary/20' : 'border-outline-variant/70 bg-surface-container-lowest hover:border-secondary'}`}>
+                            <span className="material-symbols-outlined mb-3 text-secondary">receipt</span>
+                            <span className="font-bold text-on-surface">Receipt</span>
+                            <span className="mt-1 text-xs text-on-surface-variant">Record a payment</span>
+                          </button>
+                          <button type="button" onClick={() => openTransactionDocument('both')} className={`flex min-h-28 flex-col items-start rounded-lg border p-4 text-left ${qCreateBoth ? 'border-secondary bg-surface-container-lowest ring-2 ring-secondary/20' : 'border-outline-variant/70 bg-surface-container-lowest hover:border-secondary'}`}>
+                            <span className="material-symbols-outlined mb-3 text-secondary">swap_horiz</span>
+                            <span className="font-bold text-on-surface">Both</span>
+                            <span className="mt-1 text-xs text-on-surface-variant">Save quote and receipt</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                     <div>
                       <button 
                         onClick={() => setQView("list")} 
@@ -2099,14 +2694,25 @@ function App() {
 
                     {qDocType === "receipt" && (
                       <div className="bg-surface-container-lowest border border-outline-variant/60 rounded-xl p-5 shadow-sm flex flex-col gap-2">
-                        <label className="block font-label-sm text-label-sm text-outline">Amount paid (UGX)</label>
-                        <input 
-                          type="number" 
-                          value={qAmountPaid} 
-                          onChange={(e) => setQAmountPaid(e.target.value)} 
-                          placeholder={String(qItems.reduce((sum, it) => sum + (it.qty * it.price), 0))} 
-                          className="w-56 h-11 px-4 border border-outline-variant rounded-lg font-body-md text-body-md text-on-surface bg-surface-container-lowest focus:ring-1 focus:ring-secondary outline-none font-mono" 
-                        />
+                        <div className="grid gap-4 sm:grid-cols-2">
+                          <label className="flex flex-col gap-1.5 font-label-sm text-label-sm text-outline">Amount paid (UGX)
+                            <input
+                              type="number"
+                              min="0"
+                              value={qAmountPaid}
+                              onChange={(e) => setQAmountPaid(e.target.value)}
+                              placeholder={String(qItems.reduce((sum, it) => sum + (it.qty * it.price), 0))}
+                              className="h-11 w-full rounded-lg border border-outline-variant bg-surface-container-lowest px-4 font-mono text-on-surface outline-none focus:ring-1 focus:ring-secondary"
+                            />
+                          </label>
+                          <label className="flex flex-col gap-1.5 font-label-sm text-label-sm text-outline">Payment method
+                            <select value={qPaymentMethod} onChange={(e) => setQPaymentMethod(e.target.value)} className="h-11 w-full rounded-lg border border-outline-variant bg-surface-container-lowest px-3 text-on-surface outline-none focus:ring-1 focus:ring-secondary">
+                              <option value="cash">Cash</option>
+                              <option value="mtn">MTN Mobile Money</option>
+                              <option value="airtel">Airtel Money</option>
+                            </select>
+                          </label>
+                        </div>
                       </div>
                     )}
 
@@ -2122,56 +2728,102 @@ function App() {
 
                     <div className="flex justify-end gap-2">
                       <button 
-                        onClick={() => setQView("list")} 
+                        onClick={() => {
+                          setTxDocumentDraft(null);
+                          setQCreateBoth(false);
+                          setQView("list");
+                        }} 
                         className="px-5 py-2.5 rounded-lg border border-outline-variant/60 hover:bg-surface-container-low font-label-md text-label-md font-semibold text-on-surface-variant transition-all"
                       >
                         Cancel
                       </button>
                       <button 
-                        onClick={() => {
-                          const totalAmt = getItemTotal(qItems);
-                          const paidAmt = qDocType === "receipt" ? Number(qAmountPaid || 0) : 0;
-                          let recId;
-                          if (qEditing && qEditing.id) {
-                            recId = qEditing.id;
-                          } else {
-                            const prefix = qDocType === "quotation" ? "QT" : "RC";
-                            const count = qRecords.filter((r) => r.type === qDocType).length + 1;
-                            recId = `${prefix}-${String(count).padStart(4, "0")}`;
+                        onClick={async () => {
+                          if (savingDocument) return;
+                          setSavingDocument(true);
+                          try {
+                            const totalAmt = getItemTotal(qItems);
+                            const paidAmt = qDocType === "receipt" ? Number(qAmountPaid || 0) : 0;
+                            let recId;
+                            if (qEditing && qEditing.id) {
+                              recId = qEditing.id;
+                            } else {
+                              const prefix = qDocType === "quotation" ? "QT" : "RC";
+                              const count = qRecords.filter((r) => r.type === qDocType).length + 1;
+                              recId = `${prefix}-${String(count).padStart(4, "0")}`;
+                            }
+
+                            const rec = {
+                              id: recId,
+                              branch_id: branchId,
+                              type: qDocType,
+                              customer: qCustomer,
+                              phone: qPhone,
+                              address: qAddress,
+                              date: (qEditing && qEditing.date) ? qEditing.date : new Date().toISOString().split('T')[0],
+                              items: qItems.map(it => ({ item: it.item || "Custom Item", qty: it.qty, price: it.price })),
+                              notes: qNotes,
+                              amount_paid: qDocType === "receipt" ? String(paidAmt) : null,
+                              status: qDocType === "quotation" ? "Draft" : getReceiptStatus(paidAmt, totalAmt),
+                              payment_method: qDocType === "receipt" ? qPaymentMethod : null,
+                              allow_staff_create: Boolean(txDocumentDraft)
+                            };
+
+                            const documentResponse = await axios.post('http://localhost:5000/api/quotations', rec);
+                            rec.id = documentResponse.data?.id || rec.id;
+                            if (!documentResponse.data) {
+                              throw new Error('Document save returned no result');
+                            }
+
+                            if (txDocumentDraft) {
+                              setTxDocumentDraft({ ...txDocumentDraft, documentId: rec.id });
+                            }
+
+                            if (qCreateBoth) {
+                              const receiptCount = qRecords.filter((r) => r.type === 'receipt').length + 1;
+                              const receiptRecord = {
+                                ...rec,
+                                id: `RC-${String(receiptCount).padStart(4, '0')}`,
+                                type: 'receipt',
+                                amount_paid: '0',
+                                status: 'Unpaid',
+                                notes: ''
+                              };
+                              receiptRecord.allow_staff_create = true;
+                              await axios.post('http://localhost:5000/api/quotations', receiptRecord);
+                            }
+
+                            if (txDocumentDraft) {
+                              if (!txDocumentDraft.stoveId) {
+                                setErrorMsg('Select a stove model before saving this sale.');
+                                setTimeout(() => setErrorMsg(''), 3000);
+                                return;
+                              }
+                              await recordSelectedSale(rec.id);
+                            }
+
+                            const savedBoth = qCreateBoth;
+                            setTxDocumentDraft(null);
+                            setQCreateBoth(false);
+                            setMessage(savedBoth
+                              ? 'Quotation and receipt saved. Transaction is pending confirmation.'
+                              : `${qDocType === "quotation" ? "Quotation" : "Receipt"} saved. Transaction is pending confirmation.`);
+                            loadQuotations();
+                            setQEditing(rec);
+                            setQView("preview");
+                            setTimeout(() => setMessage(""), 3000);
+                          } catch (err) {
+                            console.error("Save error:", err);
+                            setErrorMsg("Failed to save. Please try again.");
+                            setTimeout(() => setErrorMsg(""), 3000);
+                          } finally {
+                            setSavingDocument(false);
                           }
-                          const rec = {
-                            id: recId,
-                            branch_id: branchId,
-                            type: qDocType,
-                            customer: qCustomer || "Walk-in Customer",
-                            phone: qPhone,
-                            address: qAddress,
-                            date: (qEditing && qEditing.date) ? qEditing.date : new Date().toISOString().split('T')[0],
-                            items: qItems.map(it => {
-                              return { item: it.item || "Custom Item", qty: it.qty, price: it.price };
-                            }),
-                            notes: qNotes,
-                            amount_paid: qDocType === "receipt" ? String(paidAmt) : null,
-                            status: qDocType === "quotation" ? "Draft" : getReceiptStatus(paidAmt, totalAmt),
-                          };
-                          
-                          axios.post('http://localhost:5000/api/quotations', rec)
-                            .then(() => {
-                                setMessage(`${qDocType === "quotation" ? "Quotation" : "Receipt"} saved successfully`);
-                                loadQuotations();
-                                setQEditing(rec);
-                                setQView("preview");
-                                setTimeout(() => setMessage(""), 3000);
-                            })
-                            .catch(err => {
-                                console.error("Save error:", err);
-                                setErrorMsg("Failed to save. Please try again.");
-                                setTimeout(() => setErrorMsg(""), 3000);
-                            });
                         }} 
-                        className="flex items-center gap-2 px-6 py-2.5 rounded-lg bg-secondary text-white font-label-md text-label-md font-semibold hover:bg-secondary/95 transition-all shadow-sm"
+                        disabled={savingDocument}
+                        className="flex items-center gap-2 px-6 py-2.5 rounded-lg bg-secondary text-white font-label-md text-label-md font-semibold hover:bg-secondary/95 transition-all shadow-sm disabled:cursor-not-allowed disabled:opacity-60"
                       >
-                        <span className="material-symbols-outlined" style={{ fontSize: '18px' }}>check_circle</span> Save {qDocType}
+                        <span className="material-symbols-outlined" style={{ fontSize: '18px' }}>{savingDocument ? 'progress_activity' : 'check_circle'}</span> {savingDocument ? 'Saving…' : `Save ${qDocType}`}
                       </button>
                     </div>
                   </div>
@@ -2226,6 +2878,7 @@ function App() {
                                 }));
                                 setQNotes(qEditing.notes);
                                 setQAmountPaid(qEditing.amount_paid || "");
+                                setQPaymentMethod(qEditing.payment_method || 'cash');
                                 setQView("editor");
                               }} 
                               className="flex items-center gap-2 px-4 py-2.5 rounded-lg border border-outline-variant/60 hover:bg-surface-container-low font-label-md text-label-md font-semibold text-on-surface transition-all"
@@ -2233,6 +2886,32 @@ function App() {
                               <span className="material-symbols-outlined text-secondary" style={{ fontSize: '18px' }}>edit</span> Edit
                             </button>
                           </>
+                        )}
+                        {qEditing.type === 'quotation' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const total = getItemTotal(qEditing.items || []);
+                              setQDocType('receipt');
+                              setQEditing(null);
+                              setQCustomer(qEditing.customer);
+                              setQPhone(qEditing.phone);
+                              setQAddress(qEditing.address);
+                              setQItems((qEditing.items || []).map((item) => ({
+                                key: Math.random().toString(36).slice(2, 10),
+                                item: item.item,
+                                qty: item.qty,
+                                price: item.price
+                              })));
+                              setQAmountPaid(String(total));
+                              setQPaymentMethod('cash');
+                              setQNotes('');
+                              setQView('editor');
+                            }}
+                            className="flex items-center gap-2 px-4 py-2.5 rounded-lg border-2 border-secondary text-secondary hover:bg-secondary/10 font-label-md text-label-md font-semibold transition-all"
+                          >
+                            <span className="material-symbols-outlined" style={{ fontSize: '18px' }}>swap_horiz</span> Convert to receipt
+                          </button>
                         )}
                         <button 
                           onClick={() => window.print()} 
@@ -2246,8 +2925,45 @@ function App() {
                         >
                           <span className="material-symbols-outlined" style={{ fontSize: '18px' }}>download</span> Save as PDF
                         </button>
+                        {qEditing.type === 'receipt' && (
+                          <button
+                            type="button"
+                            disabled={sharingReceipt}
+                            onClick={async () => {
+                              setSharingReceipt(true);
+                              setReceiptShareError('');
+                              setWhatsappFallbackUrl('');
+                              const whatsappWindow = window.open('about:blank', '_blank');
+                              const link = await createReceiptShareLink(qEditing);
+                              if (!link) {
+                                whatsappWindow?.close();
+                                setSharingReceipt(false);
+                                return;
+                              }
+                              const total = getItemTotal(qEditing.items || []);
+                              const paid = Number(qEditing.amount_paid || 0);
+                              const text = `Fuego Uganda receipt ${qEditing.id}\nCustomer: ${qEditing.customer}\nPaid: UGX ${paid.toLocaleString()} (${qEditing.payment_method || 'cash'})\nBalance due: UGX ${Math.max(0, total - paid).toLocaleString()}\nView receipt: ${link}`;
+                              const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(text)}`;
+                              if (whatsappWindow) whatsappWindow.location.href = whatsappUrl;
+                              else {
+                                setWhatsappFallbackUrl(whatsappUrl);
+                                setReceiptShareError('Your browser blocked the new tab. Use Open WhatsApp to continue.');
+                              }
+                              setSharingReceipt(false);
+                            }}
+                            className="flex items-center gap-2 rounded-lg bg-[#168c54] px-4 py-2.5 font-label-md text-label-md font-semibold text-white transition-colors hover:bg-[#117443] disabled:cursor-wait disabled:opacity-60"
+                          >
+                            <span className="material-symbols-outlined" style={{ fontSize: '18px' }}>{sharingReceipt ? 'hourglass_top' : 'chat'}</span> {sharingReceipt ? 'Preparing...' : 'WhatsApp'}
+                          </button>
+                        )}
                       </div>
                     </div>
+                    {(receiptShareError || whatsappFallbackUrl) && (
+                      <div className="print:hidden flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900" role="status" aria-live="polite">
+                        <span>{receiptShareError}</span>
+                        {whatsappFallbackUrl && <a href={whatsappFallbackUrl} target="_blank" rel="noreferrer" className="font-bold underline">Open WhatsApp</a>}
+                      </div>
+                    )}
 
                     <>
                       {qEditing.type === 'quotation' ? (
@@ -2327,6 +3043,7 @@ function App() {
                             })}
                           </div>
 
+                            payment_method: qDocType === "receipt" ? qPaymentMethod : null,
                           {/* Items Table */}
                           <div className="mt-5 border border-slate-400 flex-1">
                             <table className="w-full border-collapse text-[14px]">
@@ -2404,8 +3121,8 @@ function App() {
                           </div>
 
                           {/* Fuego Watermark */}
-                          <div className="absolute inset-0 flex items-center justify-center pointer-events-none opacity-[0.08]">
-                            <FuegoLogo scale={4} />
+                          <div className="quotation-watermark absolute inset-0 flex items-center justify-center overflow-hidden pointer-events-none opacity-[0.08]">
+                            <FuegoLogo scale={3} />
                           </div>
                         </div>
                       ) : (
@@ -2462,20 +3179,15 @@ function App() {
                             <div className="flex gap-2 items-end w-full">
                               <span className="font-bold text-slate-800 whitespace-nowrap">The sum of Shillings:</span>
                               <span className="border-b-[1.5px] border-dotted border-slate-500 pb-0.5 flex-1 text-blue-900 font-semibold px-4 uppercase">
+                                UGX {Number(qEditing.amount_paid || 0).toLocaleString()}
                               </span>
                             </div>
-                            
-                            <div className="flex gap-2 items-end w-full">
-                              <span className="font-bold text-slate-800 whitespace-nowrap">Being payment for:</span>
-                              <span className="border-b-[1.5px] border-dotted border-slate-500 pb-0.5 flex-1 text-blue-900 font-semibold px-4 uppercase">
-                                {qEditing.items.map(i => `${i.qty > 1 ? i.qty + 'x ' : ''}${i.item}`).join(', ')}
-                              </span>
-                            </div>
-                            
                             <div className="flex justify-between items-end mt-2">
                               <div className="flex gap-2 items-end">
-                                <span className="font-bold text-slate-800">Cash / Cheque No.</span>
-                                <span className="border-b-[1.5px] border-dotted border-slate-500 pb-0.5 px-4 min-w-[200px] inline-block text-center text-blue-900 font-semibold">Mobile money</span>
+                                <span className="font-bold text-slate-800">Payment method:</span>
+                                <span className="border-b-[1.5px] border-dotted border-slate-500 pb-0.5 px-4 min-w-[200px] inline-block text-center text-blue-900 font-semibold">
+                                  {{ cash: 'Cash', mtn: 'MTN Mobile Money', airtel: 'Airtel Money' }[qEditing.payment_method] || 'Cash'}
+                                </span>
                               </div>
                               <div className="flex gap-2 items-end">
                                 <span className="font-bold text-slate-800">Balance:</span>
@@ -2490,13 +3202,32 @@ function App() {
                               </div>
                             </div>
                           </div>
+
+                          <div className="mt-6 border border-slate-300">
+                            <table className="w-full border-collapse text-sm">
+                              <thead className="bg-slate-100 text-slate-800">
+                                <tr><th className="border-b border-slate-300 px-3 py-2 text-left">Item</th><th className="border-b border-slate-300 px-3 py-2 text-right">Qty</th><th className="border-b border-slate-300 px-3 py-2 text-right">Unit price (UGX)</th><th className="border-b border-slate-300 px-3 py-2 text-right">Amount (UGX)</th></tr>
+                              </thead>
+                              <tbody>
+                                {(qEditing.items || []).map((item, index) => (
+                                  <tr key={`${item.item}-${index}`} className="border-b border-slate-200">
+                                    <td className="px-3 py-2">{item.item}</td>
+                                    <td className="px-3 py-2 text-right">{Number(item.qty).toLocaleString()}</td>
+                                    <td className="px-3 py-2 text-right">{Number(item.price).toLocaleString()}</td>
+                                    <td className="px-3 py-2 text-right font-semibold">{(Number(item.qty) * Number(item.price)).toLocaleString()}</td>
+                                  </tr>
+                                ))}
+                                <tr className="bg-slate-50 font-bold"><td colSpan={3} className="px-3 py-2 text-right">Total</td><td className="px-3 py-2 text-right">{getItemTotal(qEditing.items || []).toLocaleString()}</td></tr>
+                              </tbody>
+                            </table>
+                          </div>
                           
                           {/* Footer section */}
                           <div className="mt-12 flex justify-between items-end pb-12">
                             <div className="flex items-center gap-3">
-                              <span className="text-2xl font-bold text-slate-800">SHS</span>
+                              <span className="text-lg font-bold text-slate-800">Paid (UGX)</span>
                               <div className="border-[2px] border-[#2A3457] rounded-xl px-6 py-2 text-2xl font-semibold text-blue-900 min-w-[200px] bg-slate-50 text-center">
-                                {qEditing.items.reduce((s, it) => s + (it.qty * it.price), 0).toLocaleString()}
+                                {Number(qEditing.amount_paid || 0).toLocaleString()}
                               </div>
                             </div>
 
@@ -3350,7 +4081,7 @@ function App() {
                   </div>
                   <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 px-4 py-2 rounded-lg shrink-0">
                     <span className="material-symbols-outlined text-[20px]">storefront</span>
-                    <span className="text-xs font-semibold tracking-wide">Kira Store</span>
+                    <span className="text-xs font-semibold tracking-wide">{activeBranchName}</span>
                   </div>
                 </section>
 
@@ -3379,30 +4110,47 @@ function App() {
                 </section>
 
                 {/* Metric Summary */}
+                {loading ? (
+                  <section className="grid grid-cols-2 gap-3" role="status" aria-live="polite">
+                    <div className="animate-pulse rounded-xl bg-slate-200 p-4 text-sm text-slate-600 dark:bg-slate-800 dark:text-slate-300">Loading today’s sales…</div>
+                    <div className="animate-pulse rounded-xl bg-slate-200 p-4 text-sm text-slate-600 dark:bg-slate-800 dark:text-slate-300">Loading revenue…</div>
+                  </section>
+                ) : salesTransactionsToday.length === 0 ? (
+                  <section className="flex flex-col items-start justify-between gap-3 rounded-xl border border-dashed border-slate-300 bg-white p-5 dark:border-slate-700 dark:bg-slate-900 sm:flex-row sm:items-center">
+                    <div>
+                      <h3 className="font-bold text-slate-900 dark:text-white">No sales {todayLabel}</h3>
+                      <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">There are no recorded sales for {activeBranchName} on the selected date.</p>
+                    </div>
+                    <button onClick={() => { setActiveTab('transaction'); setTxType('sale'); }} className="inline-flex h-10 shrink-0 items-center gap-2 rounded-lg bg-secondary px-4 font-semibold text-white hover:bg-secondary/95">
+                      <span className="material-symbols-outlined text-[18px]">add</span> Record sale
+                    </button>
+                  </section>
+                ) : (
                 <section className="grid grid-cols-2 gap-3">
                   <div className="bg-blue-600 text-white p-4 rounded-xl shadow-sm space-y-2 col-span-1">
                     <div className="flex justify-between items-start">
                       <span className="text-xs font-semibold tracking-wider uppercase opacity-80">Total Volume</span>
-                      <span className="text-[14px] font-bold text-green-300">Today</span>
+                      <span className="text-[14px] font-bold text-green-300">{todayLabel}</span>
                     </div>
                     <div className="flex items-baseline gap-1">
-                      <span className="text-3xl font-extrabold">{recentTransactions.filter(t => t.type === 'Sale').reduce((sum, t) => sum + Number(t.qty || 0), 0)}</span>
+                      <span className="text-3xl font-extrabold">{salesUnitsToday}</span>
                       <span className="text-xs font-semibold tracking-wider opacity-70">Stoves</span>
                     </div>
                   </div>
                   <div className="bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-4 rounded-xl space-y-2 col-span-1">
                     <div className="flex justify-between items-start">
                       <span className="text-xs font-semibold tracking-wider text-slate-500 dark:text-slate-400 uppercase">Revenue</span>
-                      <span className="text-[14px] font-bold text-blue-600 dark:text-blue-400">Today</span>
+                      <span className="text-[14px] font-bold text-blue-600 dark:text-blue-400">{todayLabel}</span>
                     </div>
                     <div className="flex items-baseline gap-1">
-                      <span className="text-3xl font-extrabold text-blue-600 dark:text-blue-400">{recentTransactions.filter(t => t.type === 'Sale').reduce((sum, t) => sum + Number(t.raw_price || 0), 0).toLocaleString()}</span>
+                      <span className="text-3xl font-extrabold text-blue-600 dark:text-blue-400">{totalRevenueToday.toLocaleString()}</span>
                       <span className="text-xs font-semibold tracking-wider text-slate-500 dark:text-slate-400">UGX</span>
                     </div>
                   </div>
                 </section>
+                )}
 
-                {/* Kira Store Summary */}
+                {/* Active Branch Summary */}
                 <section className="grid grid-cols-2 gap-3">
                   <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-4">
                     <div className="flex items-center justify-between mb-2">
@@ -3410,17 +4158,68 @@ function App() {
                       <span className="material-symbols-outlined text-slate-500">inventory_2</span>
                     </div>
                     <p className="text-3xl font-extrabold text-slate-900 dark:text-white">{totalCurrentStock}</p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Stoves in Kira</p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Stoves in {activeBranchName}</p>
                   </div>
                   <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-4">
                     <div className="flex items-center justify-between mb-2">
                       <span className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Daily Sales</span>
                       <span className="material-symbols-outlined text-slate-500">sell</span>
                     </div>
-                    <p className="text-3xl font-extrabold text-blue-600 dark:text-blue-400">{recentTransactions.filter(t => t.type === 'Sale').reduce((sum, t) => sum + Number(t.qty || 0), 0)}</p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Units sold today</p>
+                    {loading ? (
+                      <p className="animate-pulse py-2 text-sm text-slate-500">Loading sales…</p>
+                    ) : salesTransactionsToday.length ? (
+                      <p className="text-3xl font-extrabold text-blue-600 dark:text-blue-400">{salesUnitsToday}</p>
+                    ) : (
+                      <p className="text-sm font-semibold text-slate-500 dark:text-slate-400">No sales {todayLabel}</p>
+                    )}
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">Units sold {todayLabel}</p>
                   </div>
                 </section>
+
+                {user?.role === 'admin' && (
+                  <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-700 dark:bg-slate-900">
+                    <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <h3 className="text-lg font-bold text-slate-900 dark:text-white">Branch sales comparison</h3>
+                        <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">Recorded sales revenue by branch for {date}.</p>
+                      </div>
+                      <button onClick={loadBranchSales} disabled={branchSalesLoading} aria-label="Refresh branch comparison" title="Refresh branch comparison" className="grid h-9 w-9 place-items-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800">
+                        <span className="material-symbols-outlined text-[18px]">refresh</span>
+                      </button>
+                    </div>
+                    {branchSalesLoading ? (
+                      <p className="animate-pulse py-5 text-sm text-slate-500" role="status">Loading branch sales…</p>
+                    ) : branchComparisonData.length < 2 ? (
+                      <p className="py-5 text-sm text-slate-500">Add another branch in user management to compare branch sales.</p>
+                    ) : branchComparisonData.every((branch) => branch.revenue === 0) ? (
+                      <div className="flex flex-col items-start justify-between gap-3 py-4 sm:flex-row sm:items-center">
+                        <p className="text-sm text-slate-500 dark:text-slate-400">No branch sales recorded for this date.</p>
+                        <button onClick={() => { setActiveTab('transaction'); setTxType('sale'); }} className="inline-flex h-9 items-center gap-2 rounded-lg bg-secondary px-3 text-sm font-semibold text-white hover:bg-secondary/95">
+                          <span className="material-symbols-outlined text-[17px]">add</span> Record sale
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-4">
+                        {branchComparisonData.map((branch) => {
+                          const maxRevenue = Math.max(...branchComparisonData.map((item) => item.revenue), 1);
+                          const width = branch.revenue > 0 ? (branch.revenue / maxRevenue) * 100 : 0;
+                          return (
+                            <div key={branch.branch_id} className="grid grid-cols-[minmax(72px,120px)_1fr_auto] items-center gap-3">
+                              <span className="truncate text-sm font-semibold text-slate-700 dark:text-slate-200">{branch.name}</span>
+                              <div className="h-3 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800" role="img" aria-label={`${branch.name}: UGX ${branch.revenue.toLocaleString()}`}>
+                                <div className={`h-full rounded-full ${branch.branch_id === 1 ? 'bg-orange-500' : 'bg-emerald-600'}`} style={{ width: `${width}%` }} />
+                              </div>
+                              <div className="text-right">
+                                <p className="whitespace-nowrap text-sm font-bold text-slate-900 dark:text-white">UGX {branch.revenue.toLocaleString()}</p>
+                                <p className="text-[11px] text-slate-500">{branch.unitsSold} sold</p>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </section>
+                )}
 
                 <section className="bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 rounded-xl p-4 space-y-5">
                   <div className="flex items-center justify-between">
@@ -3434,17 +4233,20 @@ function App() {
                         <h4 className="font-semibold text-slate-800 dark:text-white">This Week</h4>
                         <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">UGX</span>
                       </div>
-                      <div className="flex items-end justify-between h-40 gap-2">
-                        {salesWeekData.map((item) => (
-                          <div key={item.label} className="flex flex-1 flex-col items-center gap-2 h-full justify-end">
-                            <div
-                              className="w-full rounded-t-xl bg-gradient-to-t from-blue-600 to-blue-400 shadow-sm"
-                              style={{ height: `${Math.max(18, (item.value / Math.max(...salesWeekData.map(d => d.value), 1)) * 100)}%` }}
-                            ></div>
-                            <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400">{item.label}</span>
-                          </div>
-                        ))}
-                      </div>
+                      {salesTrendsLoading ? (
+                        <p className="animate-pulse py-8 text-center text-sm text-slate-500" role="status">Loading weekly sales…</p>
+                      ) : salesWeekData.every((item) => item.value === 0) ? (
+                        <p className="py-8 text-center text-sm text-slate-500">No sales recorded in this 7-day period.</p>
+                      ) : (
+                        <div className="flex h-40 items-end justify-between gap-2">
+                          {salesWeekData.map((item) => (
+                            <div key={item.label} className="flex h-full flex-1 flex-col items-center justify-end gap-2">
+                              <div className="w-full rounded-t-xl bg-blue-600 shadow-sm" style={{ height: `${item.value > 0 ? Math.max(4, (item.value / Math.max(...salesWeekData.map((day) => day.value), 1)) * 100) : 0}%` }} />
+                              <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400">{item.label}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-4">
@@ -3452,17 +4254,20 @@ function App() {
                         <h4 className="font-semibold text-slate-800 dark:text-white">This Month</h4>
                         <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">UGX</span>
                       </div>
-                      <div className="flex items-end justify-between h-40 gap-2">
-                        {salesMonthData.map((item) => (
-                          <div key={item.label} className="flex flex-1 flex-col items-center gap-2 h-full justify-end">
-                            <div
-                              className="w-full rounded-t-xl bg-gradient-to-t from-green-600 to-emerald-400 shadow-sm"
-                              style={{ height: `${Math.max(18, (item.value / Math.max(...salesMonthData.map(d => d.value), 1)) * 100)}%` }}
-                            ></div>
-                            <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400">{item.label}</span>
-                          </div>
-                        ))}
-                      </div>
+                      {salesTrendsLoading ? (
+                        <p className="animate-pulse py-8 text-center text-sm text-slate-500" role="status">Loading monthly sales…</p>
+                      ) : salesMonthData.every((item) => item.value === 0) ? (
+                        <p className="py-8 text-center text-sm text-slate-500">No sales recorded in these six months.</p>
+                      ) : (
+                        <div className="flex h-40 items-end justify-between gap-2">
+                          {salesMonthData.map((item) => (
+                            <div key={item.label} className="flex h-full flex-1 flex-col items-center justify-end gap-2">
+                              <div className="w-full rounded-t-xl bg-emerald-600 shadow-sm" style={{ height: `${item.value > 0 ? Math.max(4, (item.value / Math.max(...salesMonthData.map((month) => month.value), 1)) * 100) : 0}%` }} />
+                              <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400">{item.label}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
                 </section>
@@ -3473,6 +4278,16 @@ function App() {
                     <span className="material-symbols-outlined text-slate-500">pie_chart</span>
                   </div>
 
+                  {loading ? (
+                    <p className="animate-pulse py-8 text-center text-sm text-slate-500" role="status">Loading sales mix…</p>
+                  ) : totalRevenueToday + totalExpenseToday === 0 ? (
+                    <div className="flex flex-col items-center gap-3 py-8 text-center">
+                      <p className="text-sm text-slate-500 dark:text-slate-400">No sales or expenses recorded {todayLabel}.</p>
+                      <button onClick={() => { setActiveTab('transaction'); setTxType('sale'); }} className="inline-flex h-9 items-center gap-2 rounded-lg bg-secondary px-3 text-sm font-semibold text-white hover:bg-secondary/95">
+                        <span className="material-symbols-outlined text-[17px]">add</span> Record sale
+                      </button>
+                    </div>
+                  ) : (
                   <div className="grid gap-6 md:grid-cols-[220px_1fr] items-center">
                     <div className="relative mx-auto flex h-44 w-44 items-center justify-center rounded-full shadow-inner" style={{ background: pieGradient }}>
                       <div className="flex h-24 w-24 items-center justify-center rounded-full bg-white dark:bg-slate-900 text-center shadow-sm">
@@ -3501,6 +4316,7 @@ function App() {
                       })}
                     </div>
                   </div>
+                  )}
                 </section>
 
                 {/* Recent Transactions */}

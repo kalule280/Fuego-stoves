@@ -182,3 +182,84 @@ body.dark-bg {
     page-break-before: avoid;
   }
 }
+
+.welcome-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(135deg, rgba(248, 249, 255, 0.98), rgba(255, 255, 255, 0.95));
+  animation: welcome-screen 2.8s ease both;
+}
+
+.welcome-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 24px;
+  text-align: center;
+  animation: welcome-content 2.8s ease both;
+}
+
+.welcome-logo {
+  animation: welcome-logo-pop 0.9s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.welcome-logo .fuego-logo {
+  height: 132px;
+  transform-origin: center center !important;
+}
+
+.quotation-watermark .fuego-logo {
+  transform-origin: center center !important;
+}
+
+.welcome-content h1 {
+  margin: 28px 0 8px;
+  color: #0b1c30;
+  font-size: 2.5rem;
+  font-weight: 700;
+  letter-spacing: 0;
+  line-height: 1.15;
+}
+
+.welcome-content p {
+  color: #5b6270;
+  font-size: 1rem;
+}
+
+@keyframes welcome-screen {
+  0%, 78% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@keyframes welcome-content {
+  0%, 8% { opacity: 0; transform: translateY(12px); }
+  18%, 78% { opacity: 1; transform: translateY(0); }
+  100% { opacity: 0; transform: translateY(-6px); }
+}
+
+@keyframes welcome-logo-pop {
+  0% { opacity: 0; transform: scale(0.72); }
+  70% { opacity: 1; transform: scale(1.06); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+@media (max-width: 480px) {
+  .welcome-logo .fuego-logo {
+    height: 104px;
+  }
+
+  .welcome-content h1 {
+    font-size: 1.8rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .welcome-screen,
+  .welcome-content,
+  .welcome-logo {
+    animation: none;
+  }
+}

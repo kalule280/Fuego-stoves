@@ -1,4 +1,4 @@
-const express = require('express');
+﻿const express = require('express');
 const cors = require('cors');
 require('dotenv').config();
 const db = require('./db');
@@ -6,7 +6,7 @@ const db = require('./db');
 async function logActivity(req, action, details = "") {
     try {
         await db.query(
-            "INSERT INTO activity_logs (user_id, username, branch_id, action, details) VALUES (?,?,?,?,?)",
+            "INSERT INTO activity_logs (user_id, username, branch_id, action, details) VALUES ($1,$2,$3,$4,$5)",
             [req.user.id, req.user.username, req.user.branch_id || null, action, details]
         );
     } catch (e) {
@@ -16,6 +16,7 @@ async function logActivity(req, action, details = "") {
 
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs/promises');
@@ -76,42 +77,97 @@ const handleProfilePhotoUpload = (req, res, next) => {
 const ensureLoginHistoryTable = async () => {
     await db.query(`
         CREATE TABLE IF NOT EXISTS user_login_history (
-            id INT AUTO_INCREMENT PRIMARY KEY,
+            id SERIAL PRIMARY KEY,
             user_id INT NOT NULL,
             username VARCHAR(50) NOT NULL,
             branch_id INT NULL,
-            login_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            INDEX idx_login_history_user_date (user_id, login_at)
+            login_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
+    `);
+    await db.query(`
+        CREATE INDEX IF NOT EXISTS idx_login_history_user_date
+        ON user_login_history (user_id, login_at)
     `);
 };
 
 const ensurePurchasesTable = async () => {
     await db.query(`
         CREATE TABLE IF NOT EXISTS purchases (
-            id INT AUTO_INCREMENT PRIMARY KEY,
+            id SERIAL PRIMARY KEY,
             branch_id INT NOT NULL,
             item_name VARCHAR(150) NOT NULL,
-            category ENUM('material', 'stock') NOT NULL DEFAULT 'material',
+            category VARCHAR(20) NOT NULL DEFAULT 'material'
+                CHECK (category IN ('material', 'stock')),
             quantity DECIMAL(12,2) NOT NULL,
-            unit_cost DECIMAL(12,2) NOT NULL,
+            unit_cost DECIMAL(14,2) NOT NULL,
             total_cost DECIMAL(14,2) NOT NULL,
             supplier VARCHAR(150) NULL,
             notes TEXT NULL,
             purchase_date DATE NOT NULL,
             created_by INT NULL,
             created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            voided TINYINT(1) NOT NULL DEFAULT 0,
-            INDEX idx_purchases_branch_date (branch_id, purchase_date),
-            INDEX idx_purchases_created_by (created_by)
+            voided SMALLINT NOT NULL DEFAULT 0
         )
     `);
+    await db.query('CREATE INDEX IF NOT EXISTS idx_purchases_branch_date ON purchases (branch_id, purchase_date)');
+    await db.query('CREATE INDEX IF NOT EXISTS idx_purchases_created_by ON purchases (created_by)');
 };
 
 const ensureUserProfilePhotoColumn = async () => {
-    const [columns] = await db.query('SHOW COLUMNS FROM users');
-    if (!columns.some((column) => column.Field === 'profile_photo_url')) {
+    const { rows: columns } = await db.query(
+        `SELECT column_name FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'users'`
+    );
+    if (!columns.some((column) => column.column_name === 'profile_photo_url')) {
         await db.query('ALTER TABLE users ADD COLUMN profile_photo_url VARCHAR(255) NULL');
+    }
+};
+
+const ensureReceiptPaymentMethodColumn = async () => {
+    const { rows: columns } = await db.query(
+        `SELECT column_name FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'quotations'`
+    );
+    if (!columns.some((column) => column.column_name === 'payment_method')) {
+        await db.query('ALTER TABLE quotations ADD COLUMN payment_method VARCHAR(30) NULL');
+    }
+    if (!columns.some((column) => column.column_name === 'share_token')) {
+        await db.query('ALTER TABLE quotations ADD COLUMN share_token VARCHAR(64) UNIQUE');
+    }
+};
+
+const ensureDailyCashClosesTable = async () => {
+    await db.query(`
+        CREATE TABLE IF NOT EXISTS daily_cash_closes (
+            id SERIAL PRIMARY KEY,
+            branch_id INT NOT NULL,
+            close_date DATE NOT NULL,
+            counted_cash DECIMAL(14,2) NOT NULL,
+            recorded_sales DECIMAL(14,2) NOT NULL DEFAULT 0,
+            variance DECIMAL(14,2) NOT NULL DEFAULT 0,
+            closed_by INT NULL,
+            closed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE (branch_id, close_date)
+        )
+    `);
+    await db.query('CREATE INDEX IF NOT EXISTS idx_daily_cash_close_date ON daily_cash_closes (close_date)');
+};
+
+const ensureSequences = async () => {
+    const tables = [
+        'activity_logs', 'daily_stove_inventory', 'expenses', 'inventory',
+        'login_logs', 'purchases', 'quotation_items', 'stoves',
+        'user_login_history', 'users'
+    ];
+
+    for (const table of tables) {
+        await db.query(`
+            SELECT setval(
+                '${table}_id_seq',
+                COALESCE((SELECT MAX(id) FROM ${table}), 1),
+                EXISTS (SELECT 1 FROM ${table})
+            )
+        `);
     }
 };
 
@@ -139,7 +195,7 @@ const judgeMonthlyPerformance = (current, previous, isCurrentMonth) => {
 app.post('/api/auth/login', async (req, res) => {
     try {
         const { username, password } = req.body;
-        const [users] = await db.query('SELECT * FROM users WHERE username = ?', [username]);
+        const { rows: users } = await db.query('SELECT * FROM users WHERE username = $1', [username]);
         
         if (users.length === 0) {
             return res.status(401).json({ error: 'Invalid username or password' });
@@ -155,9 +211,9 @@ app.post('/api/auth/login', async (req, res) => {
             return res.status(401).json({ error: 'Invalid username or password' });
         }
 
-        await db.query('UPDATE users SET last_login = CURRENT_TIMESTAMP WHERE id = ?', [user.id]);
+        await db.query('UPDATE users SET last_login = CURRENT_TIMESTAMP WHERE id = $1', [user.id]);
         await db.query(
-            'INSERT INTO user_login_history (user_id, username, branch_id) VALUES (?, ?, ?)',
+            'INSERT INTO user_login_history (user_id, username, branch_id) VALUES ($1, $2, $3)',
             [user.id, user.username, user.branch_id || null]
         );
         
@@ -193,7 +249,7 @@ const requireAuth = (req, res, next) => {
     jwt.verify(token, JWT_SECRET, async (err, decoded) => {
         if (err) return res.status(401).json({ error: 'Unauthorized: Invalid token' });
         try {
-            const [[user]] = await db.query('SELECT active, role, username, branch_id FROM users WHERE id = ?', [decoded.id]);
+            const { rows: [user] } = await db.query('SELECT active, role, username, branch_id FROM users WHERE id = $1', [decoded.id]);
             if (!user) {
                 return res.status(401).json({ error: 'Unauthorized: Account no longer exists' });
             }
@@ -235,7 +291,7 @@ const authorizeProfilePhotoUpload = (req, res, next) => {
 // --- User Management Endpoints ---
 app.get('/api/users', requireAuth, requireAdmin, async (req, res) => {
     try {
-        const [rows] = await db.query(
+        const { rows: rows } = await db.query(
             `SELECT u.id, u.name, u.username, u.role, u.branch_id, u.active, u.last_login, u.created_at,
                 u.profile_photo_url,
                 COALESCE(login_counts.login_count, 0) AS login_count
@@ -265,8 +321,8 @@ app.post('/api/users/:id/photo', requireAuth, authorizeProfilePhotoUpload, handl
             return res.status(400).json({ error: 'Choose a profile photo to upload' });
         }
 
-        const [[existingUser]] = await db.query(
-            'SELECT id, profile_photo_url FROM users WHERE id = ?',
+        const { rows: [existingUser] } = await db.query(
+            'SELECT id, profile_photo_url FROM users WHERE id = $1',
             [id]
         );
         if (!existingUser) {
@@ -275,8 +331,8 @@ app.post('/api/users/:id/photo', requireAuth, authorizeProfilePhotoUpload, handl
         }
 
         const photoUrl = `/uploads/${req.file.filename}`;
-        const [result] = await db.query('UPDATE users SET profile_photo_url = ? WHERE id = ?', [photoUrl, id]);
-        if (!result.affectedRows && existingUser.profile_photo_url !== photoUrl) {
+        const result = await db.query('UPDATE users SET profile_photo_url = $1 WHERE id = $2', [photoUrl, id]);
+        if (!result.rowCount && existingUser.profile_photo_url !== photoUrl) {
             throw new Error('Profile photo update did not affect the user record');
         }
         if (existingUser.profile_photo_url?.startsWith('/uploads/profile-')) {
@@ -314,17 +370,17 @@ app.get('/api/users/:id/login-history', requireAuth, requireAdmin, async (req, r
             return res.status(400).json({ error: 'Invalid user id' });
         }
 
-        const [[user]] = await db.query('SELECT id, username FROM users WHERE id = ?', [id]);
+        const { rows: [user] } = await db.query('SELECT id, username FROM users WHERE id = $1', [id]);
         if (!user) {
             return res.status(404).json({ error: 'User not found' });
         }
 
-        const [[summary]] = await db.query(
-            'SELECT COUNT(*) AS login_count FROM user_login_history WHERE user_id = ?',
+        const { rows: [summary] } = await db.query(
+            'SELECT COUNT(*) AS login_count FROM user_login_history WHERE user_id = $1',
             [id]
         );
-        const [logins] = await db.query(
-            'SELECT login_at, branch_id FROM user_login_history WHERE user_id = ? ORDER BY login_at DESC LIMIT 100',
+        const { rows: logins } = await db.query(
+            'SELECT login_at, branch_id FROM user_login_history WHERE user_id = $1 ORDER BY login_at DESC LIMIT 100',
             [id]
         );
         res.json({ login_count: summary.login_count, logins });
@@ -346,19 +402,19 @@ app.post('/api/users', requireAuth, requireAdmin, async (req, res) => {
             return res.status(400).json({ error: 'Invalid role' });
         }
 
-        const [existingUsers] = await db.query('SELECT id FROM users WHERE username = ?', [username]);
+        const { rows: existingUsers } = await db.query('SELECT id FROM users WHERE username = $1', [username]);
         if (existingUsers.length) {
             return res.status(409).json({ error: 'Username already taken' });
         }
 
         const hash = await bcrypt.hash(password, 10);
         await db.query(
-            'INSERT INTO users (name, username, password_hash, role, branch_id, created_by) VALUES (?, ?, ?, ?, ?, ?)',
+            'INSERT INTO users (name, username, password_hash, role, branch_id, created_by) VALUES ($1, $2, $3, $4, $5, $6)',
             [name, username, hash, role, branch_id || req.user.branch_id || 1, req.user.id]
         );
         res.json({ ok: true });
     } catch (error) {
-        if (error.code === 'ER_DUP_ENTRY') {
+        if (error.code === '23505') {
             return res.status(409).json({ error: 'Username already taken' });
         }
         console.error('Error creating user:', error);
@@ -400,78 +456,64 @@ app.put('/api/users/:id', requireAuth, requireAdmin, async (req, res) => {
             return res.status(400).json({ error: 'You cannot remove your own administrator role' });
         }
 
-        connection = await db.getConnection();
-        await connection.beginTransaction();
-        const [[targetUser]] = await connection.query(
-            'SELECT id, role, active FROM users WHERE id = ? FOR UPDATE',
+        connection = await db.connect();
+        await connection.query('BEGIN');
+        const { rows: [targetUser] } = await connection.query(
+            'SELECT id, role, active FROM users WHERE id = $1 FOR UPDATE',
             [id]
         );
         if (!targetUser) {
-            await connection.rollback();
+            await connection.query('ROLLBACK');
             return res.status(404).json({ error: 'User not found' });
         }
 
         const nextRole = role ?? targetUser.role;
         const nextActive = active === undefined ? Boolean(targetUser.active) : Boolean(active);
         if (targetUser.role === 'admin' && targetUser.active && (nextRole !== 'admin' || !nextActive)) {
-            const [activeAdmins] = await connection.query(
+            const { rows: activeAdmins } = await connection.query(
                 "SELECT id FROM users WHERE role = 'admin' AND active = 1 FOR UPDATE"
             );
             if (activeAdmins.length <= 1) {
-                await connection.rollback();
+                await connection.query('ROLLBACK');
                 return res.status(409).json({ error: 'The last active administrator cannot be locked or demoted' });
             }
         }
 
         if (username) {
-            const [existingUsers] = await connection.query(
-                'SELECT id FROM users WHERE username = ? AND id != ?',
+            const { rows: existingUsers } = await connection.query(
+                'SELECT id FROM users WHERE username = $1 AND id != $2',
                 [username.trim(), id]
             );
             if (existingUsers.length) {
-                await connection.rollback();
+                await connection.query('ROLLBACK');
                 return res.status(409).json({ error: 'Username already taken' });
             }
         }
 
         const updates = [];
         const values = [];
-        if (name !== undefined) {
-            updates.push('name = ?');
-            values.push(name);
-        }
-        if (username !== undefined) {
-            updates.push('username = ?');
-            values.push(username.trim());
-        }
-        if (role !== undefined) {
-            updates.push('role = ?');
-            values.push(role);
-        }
-        if (branch_id !== undefined) {
-            updates.push('branch_id = ?');
-            values.push(Number(branch_id));
-        }
-        if (active !== undefined) {
-            updates.push('active = ?');
-            values.push(Number(Boolean(active)));
-        }
-        if (password) {
-            updates.push('password_hash = ?');
-            values.push(await bcrypt.hash(password, 10));
-        }
+        const addUpdate = (sql, value) => {
+            values.push(value);
+            updates.push(`${sql} = $${values.length}`);
+        };
+        if (name !== undefined) addUpdate('name', name);
+        if (username !== undefined) addUpdate('username', username.trim());
+        if (role !== undefined) addUpdate('role', role);
+        if (branch_id !== undefined) addUpdate('branch_id', Number(branch_id));
+        if (active !== undefined) addUpdate('active', Number(Boolean(active)));
+        if (password) addUpdate('password_hash', await bcrypt.hash(password, 10));
         if (!updates.length) {
-            await connection.rollback();
+            await connection.query('ROLLBACK');
             return res.status(400).json({ error: 'At least one user field is required' });
         }
 
         values.push(id);
-        await connection.query(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`, values);
-        await connection.commit();
+        await connection.query(`UPDATE users SET ${updates.join(', ')} WHERE id = $${values.length}`, values);
+        await connection.query('COMMIT');
         res.json({ ok: true });
     } catch (error) {
-        if (connection) await connection.rollback();
-        if (error.code === 'ER_DUP_ENTRY') {
+        if (connection) await connection.query('ROLLBACK');
+        if (error.code === '23505') {
             return res.status(409).json({ error: 'Username already taken' });
         }
         console.error('Error updating user:', error);
@@ -492,29 +534,29 @@ app.delete('/api/users/:id', requireAuth, requireAdmin, async (req, res) => {
             return res.status(400).json({ error: 'You cannot delete your own account' });
         }
 
-        connection = await db.getConnection();
-        await connection.beginTransaction();
-        const [[targetUser]] = await connection.query(
-            'SELECT id, username, role, active, profile_photo_url FROM users WHERE id = ? FOR UPDATE',
+        connection = await db.connect();
+        await connection.query('BEGIN');
+        const { rows: [targetUser] } = await connection.query(
+            'SELECT id, username, role, active, profile_photo_url FROM users WHERE id = $1 FOR UPDATE',
             [id]
         );
         if (!targetUser) {
-            await connection.rollback();
+            await connection.query('ROLLBACK');
             return res.status(404).json({ error: 'User not found' });
         }
 
         if (targetUser.role === 'admin' && targetUser.active) {
-            const [activeAdmins] = await connection.query(
+            const { rows: activeAdmins } = await connection.query(
                 "SELECT id FROM users WHERE role = 'admin' AND active = 1 FOR UPDATE"
             );
             if (activeAdmins.length <= 1) {
-                await connection.rollback();
+                await connection.query('ROLLBACK');
                 return res.status(409).json({ error: 'The last active administrator cannot be deleted' });
             }
         }
 
-        await connection.query('DELETE FROM users WHERE id = ?', [id]);
-        await connection.commit();
+        await connection.query('DELETE FROM users WHERE id = $1', [id]);
+        await connection.query('COMMIT');
         if (targetUser.profile_photo_url?.startsWith('/uploads/profile-')) {
             const filename = path.basename(targetUser.profile_photo_url);
             if (filename === targetUser.profile_photo_url.slice('/uploads/'.length)) {
@@ -530,7 +572,7 @@ app.delete('/api/users/:id', requireAuth, requireAdmin, async (req, res) => {
         await logActivity(req, 'USER_DELETED', `user #${id} (${targetUser.username})`);
         res.json({ ok: true });
     } catch (error) {
-        if (connection) await connection.rollback();
+        if (connection) await connection.query('ROLLBACK');
         console.error('Error deleting user:', error);
         res.status(500).json({ error: 'Failed to delete user' });
     } finally {
@@ -541,7 +583,7 @@ app.delete('/api/users/:id', requireAuth, requireAdmin, async (req, res) => {
 // Test API endpoint to fetch stoves catalog
 app.get('/api/stoves', async (req, res) => {
     try {
-        const [rows] = await db.query('SELECT * FROM stoves');
+        const { rows: rows } = await db.query('SELECT * FROM stoves');
         res.json(rows);
     } catch (err) {
         console.error(err);
@@ -560,11 +602,11 @@ app.post('/api/stoves', requireAuth, requireAdmin, async (req, res) => {
             return res.status(400).json({ error: 'Name and price are required' });
         }
         const storedPrice = Math.round((numericPrice + Number.EPSILON) * 100) / 100;
-        const [result] = await db.query(
-            'INSERT INTO stoves (name, price) VALUES (?, ?)',
+        const { rows: [created] } = await db.query(
+            'INSERT INTO stoves (name, price) VALUES ($1, $2) RETURNING id',
             [name.trim(), storedPrice]
         );
-        res.json({ success: true, id: result.insertId, price: storedPrice, message: 'Product added successfully' });
+        res.json({ success: true, id: created.id, price: storedPrice, message: 'Product added successfully' });
     } catch (err) {
         console.error('Error adding stove:', err);
         res.status(500).json({ error: 'Failed to add product' });
@@ -580,7 +622,7 @@ app.post('/api/stoves/:id/image', requireAuth, requireAdmin, upload.single('imag
         const stoveId = req.params.id;
         const imageUrl = `/uploads/${req.file.filename}`;
         
-        await db.query('UPDATE stoves SET image_url = ? WHERE id = ?', [imageUrl, stoveId]);
+        await db.query('UPDATE stoves SET image_url = $1 WHERE id = $2', [imageUrl, stoveId]);
         res.json({ success: true, image_url: imageUrl, message: 'Image uploaded successfully' });
     } catch (err) {
         console.error(err);
@@ -604,12 +646,12 @@ app.put('/api/stoves/:id', requireAuth, requireAdmin, async (req, res) => {
         }
 
         const storedPrice = Math.round((numericPrice + Number.EPSILON) * 100) / 100;
-        const [result] = await db.query(
-            'UPDATE stoves SET name = ?, price = ? WHERE id = ?',
+        const result = await db.query(
+            'UPDATE stoves SET name = $1, price = $2 WHERE id = $3',
             [name.trim(), storedPrice, stoveId]
         );
-        if (!result.affectedRows) {
-            const [[stove]] = await db.query('SELECT id FROM stoves WHERE id = ?', [stoveId]);
+        if (!result.rowCount) {
+            const { rows: [stove] } = await db.query('SELECT id FROM stoves WHERE id = $1', [stoveId]);
             if (!stove) {
                 return res.status(404).json({ error: 'Stove not found' });
             }
@@ -634,7 +676,7 @@ app.get('/api/inventory/opening-stock', async (req, res) => {
                    COALESCE(i.opening_stock, 
                             (SELECT prev.closing_stock 
                              FROM daily_stove_inventory prev 
-                             WHERE prev.stove_id = s.id AND prev.branch_id = ? AND prev.record_date < ? 
+                             WHERE prev.stove_id = s.id AND prev.branch_id = $1 AND prev.record_date < $2 
                              ORDER BY prev.record_date DESC LIMIT 1), 
                             0) as opening_stock,
                    COALESCE(i.received_stock, 0) as received_stock,
@@ -645,14 +687,14 @@ app.get('/api/inventory/opening-stock', async (req, res) => {
                    COALESCE(i.closing_stock, 
                             (SELECT prev.closing_stock 
                              FROM daily_stove_inventory prev 
-                             WHERE prev.stove_id = s.id AND prev.branch_id = ? AND prev.record_date < ? 
+                             WHERE prev.stove_id = s.id AND prev.branch_id = $3 AND prev.record_date < $4 
                              ORDER BY prev.record_date DESC LIMIT 1), 
                             0) as closing_stock
             FROM stoves s
-            LEFT JOIN daily_stove_inventory i ON s.id = i.stove_id AND i.branch_id = ? AND i.record_date = ?
+            LEFT JOIN daily_stove_inventory i ON s.id = i.stove_id AND i.branch_id = $5 AND i.record_date = $6
         `;
         
-        const [rows] = await db.query(query, [
+        const { rows: rows } = await db.query(query, [
             targetBranchId, targetDate, 
             targetBranchId, targetDate, 
             targetBranchId, targetDate
@@ -678,11 +720,11 @@ app.post('/api/inventory', requireAuth, requireAdmin, async (req, res) => {
 
             const query = `
                 INSERT INTO daily_stove_inventory (branch_id, record_date, stove_id, opening_stock, received_stock, closing_stock)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON DUPLICATE KEY UPDATE 
-                    opening_stock = VALUES(opening_stock),
-                    received_stock = VALUES(received_stock),
-                    closing_stock = VALUES(closing_stock)
+                VALUES ($1, $2, $3, $4, $5, $6)
+                ON CONFLICT (branch_id, record_date, stove_id) DO UPDATE SET 
+                    opening_stock = EXCLUDED.opening_stock,
+                    received_stock = EXCLUDED.received_stock,
+                    closing_stock = EXCLUDED.closing_stock
             `;
 
             await db.query(query, [branch_id, date, stove_id, opening_stock || 0, received_stock || 0, closing_stock || 0]);
@@ -709,11 +751,11 @@ app.delete('/api/inventory/:branchId/:date/:stoveId', requireAuth, requireAdmin,
             return res.status(400).json({ error: 'Invalid branch, date, or stove id' });
         }
 
-        const [result] = await db.query(
-            'DELETE FROM daily_stove_inventory WHERE branch_id = ? AND record_date = ? AND stove_id = ?',
+        const result = await db.query(
+            'DELETE FROM daily_stove_inventory WHERE branch_id = $1 AND record_date = $2 AND stove_id = $3',
             [branchId, date, stoveId]
         );
-        if (!result.affectedRows) {
+        if (!result.rowCount) {
             return res.status(404).json({ error: 'No stock record exists for this branch, date, and stove' });
         }
         res.json({ success: true, message: 'Stock record deleted successfully' });
@@ -726,20 +768,82 @@ app.delete('/api/inventory/:branchId/:date/:stoveId', requireAuth, requireAdmin,
 // POST record transaction and update stock levels
 app.post('/api/transaction', requireAuth, async (req, res) => {
     try {
-        const { branch_id, date, stove_id, type, qty, is_cancel, transaction_id, price, notes, staff_name } = req.body;
+        const { branch_id, date, stove_id, type, qty, is_cancel, transaction_id, price, notes, staff_name, document_id } = req.body;
 
         if (!branch_id || !date || !stove_id || !type || qty === undefined) {
             return res.status(400).json({ error: 'Missing required fields' });
+        }
+
+        if (type === 'sale' && !is_cancel) {
+            if (!document_id) {
+                return res.status(400).json({ error: 'A quotation or receipt must be saved before recording this sale.' });
+            }
+
+            const txId = transaction_id || `TRX-${Math.floor(1000 + Math.random() * 9000)}`;
+            const { rows: [result] } = await db.query(`
+                WITH sale_setup AS (
+                    SELECT
+                        EXISTS (
+                            SELECT 1 FROM quotations
+                            WHERE id = $5 AND branch_id = $1
+                        ) AS document_exists,
+                        COALESCE((
+                            SELECT closing_stock
+                            FROM daily_stove_inventory
+                            WHERE stove_id = $3 AND branch_id = $1 AND record_date < $2
+                            ORDER BY record_date DESC
+                            LIMIT 1
+                        ), 0) AS opening_stock
+                ),
+                inventory_upsert AS (
+                    INSERT INTO daily_stove_inventory
+                        (branch_id, record_date, stove_id, opening_stock, received_stock, sold_stock, damaged_stock, returned_stock, removed_stock, closing_stock)
+                    SELECT
+                        $1, $2, $3, sale_setup.opening_stock, 0, $6, $7, $8, $9,
+                        COALESCE(sale_setup.opening_stock, 0) + $8 - $6 - $7 - $9
+                    FROM sale_setup
+                    WHERE sale_setup.document_exists
+                    ON CONFLICT (branch_id, record_date, stove_id) DO UPDATE SET
+                        sold_stock = COALESCE(daily_stove_inventory.sold_stock, 0) + EXCLUDED.sold_stock,
+                        damaged_stock = COALESCE(daily_stove_inventory.damaged_stock, 0) + EXCLUDED.damaged_stock,
+                        returned_stock = COALESCE(daily_stove_inventory.returned_stock, 0) + EXCLUDED.returned_stock,
+                        removed_stock = COALESCE(daily_stove_inventory.removed_stock, 0) + EXCLUDED.removed_stock,
+                        closing_stock = COALESCE(daily_stove_inventory.opening_stock, 0)
+                            + COALESCE(daily_stove_inventory.received_stock, 0)
+                            + COALESCE(daily_stove_inventory.returned_stock, 0) + EXCLUDED.returned_stock
+                            - COALESCE(daily_stove_inventory.sold_stock, 0) - EXCLUDED.sold_stock
+                            - COALESCE(daily_stove_inventory.damaged_stock, 0) - EXCLUDED.damaged_stock
+                            - COALESCE(daily_stove_inventory.removed_stock, 0) - EXCLUDED.removed_stock
+                    RETURNING branch_id
+                ),
+                transaction_insert AS (
+                    INSERT INTO transactions
+                        (id, branch_id, record_date, stove_id, type, qty, price, notes, created_by, staff_name, status)
+                    SELECT $10, $1, $2, $3, 'sale', $6, $11, $12, $13, $14, 'pending'
+                    FROM inventory_upsert
+                    RETURNING id
+                )
+                SELECT document_exists FROM sale_setup
+            `, [
+                branch_id, date, stove_id, true, document_id, qty, 0, 0, 0, txId,
+                price || 0, notes || '', req.user.id, staff_name || null
+            ]);
+
+            if (!result.document_exists) {
+                return res.status(400).json({ error: 'The selected quotation or receipt could not be found.' });
+            }
+
+            return res.json({ success: true, message: 'Transaction recorded and inventory updated successfully!' });
         }
 
         // 1. Fetch rollover opening stock if not already recorded for today
         const rolloverQuery = `
             SELECT closing_stock 
             FROM daily_stove_inventory 
-            WHERE stove_id = ? AND branch_id = ? AND record_date < ? 
+            WHERE stove_id = $1 AND branch_id = $2 AND record_date < $3 
             ORDER BY record_date DESC LIMIT 1
         `;
-        const [rolloverRows] = await db.query(rolloverQuery, [stove_id, branch_id, date]);
+        const { rows: rolloverRows } = await db.query(rolloverQuery, [stove_id, branch_id, date]);
         const openingStock = rolloverRows.length > 0 ? rolloverRows[0].closing_stock : 0;
 
         // 2. Map type to stock columns
@@ -753,12 +857,12 @@ app.post('/api/transaction', requireAuth, async (req, res) => {
         const query = `
             INSERT INTO daily_stove_inventory 
               (branch_id, record_date, stove_id, opening_stock, received_stock, sold_stock, damaged_stock, returned_stock, removed_stock)
-            VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)
-            ON DUPLICATE KEY UPDATE 
-              sold_stock = sold_stock + VALUES(sold_stock),
-              damaged_stock = damaged_stock + VALUES(damaged_stock),
-              returned_stock = returned_stock + VALUES(returned_stock),
-              removed_stock = removed_stock + VALUES(removed_stock)
+            VALUES ($1, $2, $3, $4, 0, $5, $6, $7, $8)
+            ON CONFLICT (branch_id, record_date, stove_id) DO UPDATE SET 
+              sold_stock = daily_stove_inventory.sold_stock + EXCLUDED.sold_stock,
+              damaged_stock = daily_stove_inventory.damaged_stock + EXCLUDED.damaged_stock,
+              returned_stock = daily_stove_inventory.returned_stock + EXCLUDED.returned_stock,
+              removed_stock = daily_stove_inventory.removed_stock + EXCLUDED.removed_stock
         `;
 
         await db.query(query, [branch_id, date, stove_id, openingStock, sold, damaged, returned, removed]);
@@ -768,7 +872,7 @@ app.post('/api/transaction', requireAuth, async (req, res) => {
             UPDATE daily_stove_inventory 
             SET closing_stock = COALESCE(opening_stock, 0) + COALESCE(received_stock, 0) + COALESCE(returned_stock, 0) 
                                 - COALESCE(sold_stock, 0) - COALESCE(damaged_stock, 0) - COALESCE(removed_stock, 0)
-            WHERE branch_id = ? AND record_date = ? AND stove_id = ?
+            WHERE branch_id = $1 AND record_date = $2 AND stove_id = $3
         `;
         await db.query(updateClosingQuery, [branch_id, date, stove_id]);
 
@@ -778,14 +882,14 @@ app.post('/api/transaction', requireAuth, async (req, res) => {
             if (req.user.role !== 'admin') {
                 return res.status(403).json({ error: 'Only admins can delete transactions.' });
             }
-            await db.query('DELETE FROM transactions WHERE id = ?', [transaction_id]);
+            await db.query('DELETE FROM transactions WHERE id = $1', [transaction_id]);
         } else if (!is_cancel) {
             const txId = transaction_id || `TRX-${Math.floor(1000 + Math.random() * 9000)}`;
             const txPrice = price || 0;
             const txNotes = notes || '';
             await db.query(`
-                INSERT INTO transactions (id, branch_id, record_date, stove_id, type, qty, price, notes, created_by, staff_name)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO transactions (id, branch_id, record_date, stove_id, type, qty, price, notes, created_by, staff_name, status)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'pending')
             `, [txId, branch_id, date, stove_id, type, qty, txPrice, txNotes, req.user.id, staff_name || null]);
         }
 
@@ -809,14 +913,168 @@ app.get('/api/transactions', async (req, res) => {
             FROM transactions t
             LEFT JOIN stoves s ON t.stove_id = s.id
             LEFT JOIN users u ON t.created_by = u.id
-            WHERE t.branch_id = ? AND t.record_date = ?
+            WHERE t.branch_id = $1 AND t.record_date = $2
             ORDER BY t.created_at DESC
         `;
-        const [rows] = await db.query(query, [branch_id, date]);
+        const { rows: rows } = await db.query(query, [branch_id, date]);
         res.json(rows);
     } catch (err) {
         console.error(err);
         res.status(500).json({ error: 'Failed to fetch transactions' });
+    }
+});
+
+app.get('/api/branches', requireAuth, async (req, res) => {
+    try {
+        if (req.user.role !== 'admin') {
+            const branchId = Number(req.user.branch_id) || 1;
+            return res.json([{ branch_id: branchId, name: branchId === 1 ? 'Kira' : `Branch ${branchId}` }]);
+        }
+        const { rows: rows } = await db.query(`
+            SELECT branch_id FROM users WHERE branch_id IS NOT NULL AND active = 1
+            UNION SELECT branch_id FROM transactions
+            UNION SELECT branch_id FROM daily_stove_inventory
+            ORDER BY branch_id
+        `);
+        const branches = rows.map(({ branch_id }) => ({
+            branch_id: Number(branch_id),
+            name: Number(branch_id) === 1 ? 'Kira' : `Branch ${branch_id}`
+        }));
+        if (!branches.some((branch) => branch.branch_id === 1)) {
+            branches.unshift({ branch_id: 1, name: 'Kira' });
+        }
+        res.json(branches);
+    } catch (error) {
+        console.error('Error loading branches:', error);
+        res.status(500).json({ error: 'Failed to load branches' });
+    }
+});
+
+app.get('/api/analytics/branch-sales', requireAuth, requireAdmin, async (req, res) => {
+    try {
+        const { date } = req.query;
+        if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+            return res.status(400).json({ error: 'A valid date is required' });
+        }
+        const { rows: rows } = await db.query(`
+            SELECT branch_id, SUM(qty * price) AS revenue, SUM(qty) AS units_sold
+            FROM transactions
+            WHERE type = 'sale' AND record_date = $1
+            GROUP BY branch_id
+            ORDER BY branch_id
+        `, [date]);
+        res.json(rows.map((row) => ({
+            branch_id: Number(row.branch_id),
+            branch_name: Number(row.branch_id) === 1 ? 'Kira' : `Branch ${row.branch_id}`,
+            revenue: Number(row.revenue || 0),
+            units_sold: Number(row.units_sold || 0)
+        })));
+    } catch (error) {
+        console.error('Error loading branch sales:', error);
+        res.status(500).json({ error: 'Failed to load branch sales' });
+    }
+});
+
+app.get('/api/analytics/sales-trends', requireAuth, async (req, res) => {
+    try {
+        const branchId = Number(req.query.branch_id);
+        const date = req.query.date;
+        if (!Number.isInteger(branchId) || branchId < 1 || !date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+            return res.status(400).json({ error: 'A valid branch and date are required' });
+        }
+        if (req.user.role !== 'admin' && branchId !== (Number(req.user.branch_id) || 1)) {
+            return res.status(403).json({ error: 'You cannot view another branch sales trends' });
+        }
+        const { rows: daily } = await db.query(`
+            SELECT TO_CHAR(record_date, 'YYYY-MM-DD') AS period, SUM(qty * price) AS revenue
+            FROM transactions
+            WHERE branch_id = $1 AND type = 'sale'
+                AND record_date BETWEEN ($2::date - INTERVAL '6 days') AND $3::date
+            GROUP BY record_date ORDER BY record_date
+        `, [branchId, date, date]);
+        const { rows: monthly } = await db.query(`
+            SELECT TO_CHAR(record_date, 'YYYY-MM') AS period, SUM(qty * price) AS revenue
+            FROM transactions
+            WHERE branch_id = $1 AND type = 'sale'
+                AND record_date BETWEEN (DATE_TRUNC('month', $2::date) - INTERVAL '5 months') AND $3::date
+            GROUP BY TO_CHAR(record_date, 'YYYY-MM') ORDER BY period
+        `, [branchId, date, date]);
+        res.json({
+            daily: daily.map((row) => ({ period: row.period, revenue: Number(row.revenue || 0) })),
+            monthly: monthly.map((row) => ({ period: row.period, revenue: Number(row.revenue || 0) }))
+        });
+    } catch (error) {
+        console.error('Error loading sales trends:', error);
+        res.status(500).json({ error: 'Failed to load sales trends' });
+    }
+});
+
+app.get('/api/day-close', requireAuth, async (req, res) => {
+    try {
+        const branchId = Number(req.query.branch_id);
+        const date = req.query.date;
+        if (!Number.isInteger(branchId) || branchId < 1 || !date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+            return res.status(400).json({ error: 'A valid branch and date are required' });
+        }
+        if (req.user.role !== 'admin' && branchId !== (Number(req.user.branch_id) || 1)) {
+            return res.status(403).json({ error: 'You cannot view another branch day close' });
+        }
+        const { rows: [sales] } = await db.query(
+            `SELECT COALESCE(SUM(qty * price), 0) AS recorded_sales
+             FROM transactions WHERE branch_id = $1 AND record_date = $2 AND type = 'sale'`,
+            [branchId, date]
+        );
+        const { rows: [close] } = await db.query(
+            'SELECT counted_cash, closed_by, closed_at FROM daily_cash_closes WHERE branch_id = $1 AND close_date = $2',
+            [branchId, date]
+        );
+        const recordedSales = Number(sales.recorded_sales || 0);
+        res.json({
+            branch_id: branchId,
+            date,
+            recorded_sales: recordedSales,
+            counted_cash: close ? Number(close.counted_cash) : null,
+            variance: close ? Number(close.counted_cash) - recordedSales : null,
+            closed_by: close?.closed_by ?? null,
+            closed_at: close?.closed_at ?? null
+        });
+    } catch (error) {
+        console.error('Error loading day close:', error);
+        res.status(500).json({ error: 'Failed to load day close' });
+    }
+});
+
+app.post('/api/day-close', requireAuth, async (req, res) => {
+    try {
+        const branchId = Number(req.body.branch_id);
+        const { date, counted_cash: rawCountedCash } = req.body;
+        const countedCash = Number(rawCountedCash);
+        if (!Number.isInteger(branchId) || branchId < 1 || !date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(countedCash) || countedCash < 0) {
+            return res.status(400).json({ error: 'A valid branch, date, and non-negative cash count are required' });
+        }
+        if (req.user.role !== 'admin' && branchId !== (Number(req.user.branch_id) || 1)) {
+            return res.status(403).json({ error: 'You cannot close another branch' });
+        }
+        const { rows: [sales] } = await db.query(
+            `SELECT COALESCE(SUM(qty * price), 0) AS recorded_sales
+             FROM transactions WHERE branch_id = $1 AND record_date = $2 AND type = 'sale'`,
+            [branchId, date]
+        );
+        const recordedSales = Number(sales.recorded_sales || 0);
+        await db.query(`
+            INSERT INTO daily_cash_closes (branch_id, close_date, counted_cash, recorded_sales, variance, closed_by)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            ON CONFLICT (branch_id, close_date) DO UPDATE SET
+                counted_cash = EXCLUDED.counted_cash,
+                recorded_sales = EXCLUDED.recorded_sales,
+                variance = EXCLUDED.variance,
+                closed_by = EXCLUDED.closed_by,
+                closed_at = CURRENT_TIMESTAMP
+        `, [branchId, date, countedCash, recordedSales, countedCash - recordedSales, req.user.id]);
+        res.json({ branch_id: branchId, date, counted_cash: countedCash, recorded_sales: recordedSales, variance: countedCash - recordedSales });
+    } catch (error) {
+        console.error('Error saving day close:', error);
+        res.status(500).json({ error: 'Failed to save day close' });
     }
 });
 
@@ -826,7 +1084,7 @@ app.put('/api/transactions/:id/confirm', requireAuth, requireAdmin, async (req, 
         const txId = req.params.id;
         
         // 1. Get the transaction details
-        const [txRows] = await db.query('SELECT * FROM transactions WHERE id = ?', [txId]);
+        const { rows: txRows } = await db.query('SELECT * FROM transactions WHERE id = $1', [txId]);
         if (txRows.length === 0) {
             return res.status(404).json({ error: 'Transaction not found' });
         }
@@ -837,7 +1095,7 @@ app.put('/api/transactions/:id/confirm', requireAuth, requireAdmin, async (req, 
         }
         
         // 2. Update status to confirmed
-        await db.query('UPDATE transactions SET status = ? WHERE id = ?', ['confirmed', txId]);
+        await db.query('UPDATE transactions SET status = $1 WHERE id = $2', ['confirmed', txId]);
         
         // 3. Insert into expenses as income (if it's a sale)
         if (tx.type === 'sale' && tx.price > 0 && tx.qty > 0) {
@@ -846,7 +1104,7 @@ app.put('/api/transactions/:id/confirm', requireAuth, requireAdmin, async (req, 
             
             await db.query(`
                 INSERT INTO expenses (branch_id, category, description, amount, date, created_by, type)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
             `, [tx.branch_id, 'sales', description, amount, tx.record_date, req.user.id, 'income']);
         }
         
@@ -870,12 +1128,12 @@ app.get('/api/quotations', requireAuth, async (req, res) => {
         `;
         let params = [];
         if (branch_id) {
-            query += ' WHERE q.branch_id = ?';
+            query += ' WHERE q.branch_id = $1';
             params.push(branch_id);
         }
         query += ' ORDER BY q.created_at DESC';
 
-        const [rows] = await db.query(query, params);
+        const { rows: rows } = await db.query(query, params);
         
         // Group items by quotation
         const quotationsMap = {};
@@ -895,6 +1153,7 @@ app.get('/api/quotations', requireAuth, async (req, res) => {
                     address: row.address,
                     notes: row.notes,
                     amount_paid: row.amount_paid,
+                    payment_method: row.payment_method,
                     status: row.status || derivedStatus,
                     created_at: row.created_at,
                     created_by_name: row.created_by_name,
@@ -917,30 +1176,104 @@ app.get('/api/quotations', requireAuth, async (req, res) => {
     }
 });
 
-app.post('/api/quotations', requireAuth, async (req, res) => {
-    const connection = await db.getConnection();
+app.get('/api/public/receipts/:token', async (req, res) => {
     try {
-        await connection.beginTransaction();
-        const { id, branch_id, date: rawDate, type, customer, phone, address, notes, amount_paid, items, status } = req.body;
+        const { rows: rows } = await db.query(
+            `SELECT q.id, q.date, q.customer, q.phone, q.address, q.notes, q.amount_paid, q.payment_method,
+                    qi.item_name, qi.qty, qi.price
+             FROM quotations q
+             LEFT JOIN quotation_items qi ON q.id = qi.quotation_id
+             WHERE q.share_token = $1 AND q.type = 'receipt'`,
+            [req.params.token]
+        );
+        if (!rows.length) return res.status(404).json({ error: 'Receipt link not found' });
+        const receipt = {
+            id: rows[0].id,
+            date: rows[0].date,
+            customer: rows[0].customer,
+            phone: rows[0].phone,
+            address: rows[0].address,
+            notes: rows[0].notes,
+            amount_paid: rows[0].amount_paid,
+            payment_method: rows[0].payment_method,
+            type: 'receipt',
+            items: rows.filter((row) => row.item_name).map((row) => ({
+                item: row.item_name,
+                qty: row.qty,
+                price: row.price
+            }))
+        };
+        res.json(receipt);
+    } catch (error) {
+        console.error('Error loading shared receipt:', error);
+        res.status(500).json({ error: 'Failed to load receipt' });
+    }
+});
+
+app.post('/api/quotations/:id/share', requireAuth, async (req, res) => {
+    try {
+        const { rows: rows } = await db.query(
+            'SELECT id, branch_id, type, share_token FROM quotations WHERE id = $1',
+            [req.params.id]
+        );
+        const receipt = rows[0];
+        if (!receipt || receipt.type !== 'receipt') {
+            return res.status(404).json({ error: 'Receipt not found' });
+        }
+        if (req.user.role !== 'admin' && Number(receipt.branch_id) !== Number(req.user.branch_id)) {
+            return res.status(403).json({ error: 'You cannot share receipts from another branch' });
+        }
+        const token = receipt.share_token || crypto.randomBytes(24).toString('hex');
+        if (!receipt.share_token) {
+            await db.query('UPDATE quotations SET share_token = $1 WHERE id = $2', [token, receipt.id]);
+        }
+        res.json({ token });
+    } catch (error) {
+        console.error('Error creating receipt share link:', error);
+        res.status(500).json({ error: 'Failed to create receipt link' });
+    }
+});
+
+app.post('/api/quotations', requireAuth, async (req, res) => {
+    const connection = await db.connect();
+    try {
+        await connection.query('BEGIN');
+        const { id, branch_id, date: rawDate, type, customer, phone, address, notes, amount_paid, payment_method, items, status, allow_staff_create } = req.body;
+
+        let documentId = id;
+        if (allow_staff_create) {
+            const prefix = type === 'quotation' ? 'QT-' : 'RC-';
+            await connection.query(
+                'SELECT pg_advisory_xact_lock(hashtext($1)::bigint)',
+                [prefix]
+            );
+            const { rows: [documentRow] } = await connection.query(
+                `SELECT COALESCE(MAX((substring(id FROM '[0-9]+$'))::bigint), 0) AS max_number
+                FROM quotations
+                WHERE id LIKE $1 AND id ~ '^[A-Z]+-[0-9]+$'`,
+                [`${prefix}%`]
+            );
+            documentId = `${prefix}${String(Number(documentRow.max_number) + 1).padStart(4, '0')}`;
+        }
 
         // Normalize date to YYYY-MM-DD format (frontend may send full ISO timestamp)
         const date = rawDate ? rawDate.split('T')[0] : new Date().toISOString().split('T')[0];
 
-        // Check if this is an update (record already exists)
-        const [existing] = await connection.query('SELECT id FROM quotations WHERE id = ?', [id]);
-        if (existing.length > 0 && req.user.role !== 'admin') {
-            await connection.rollback();
-            connection.release();
-            return res.status(403).json({ error: 'Only admins can edit existing quotations/receipts' });
-        }
-
         const queryQuotation = `
-            INSERT INTO quotations (id, branch_id, date, type, customer, phone, address, notes, amount_paid, status, created_by)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON DUPLICATE KEY UPDATE 
-                date=VALUES(date), type=VALUES(type),
-                customer=VALUES(customer), phone=VALUES(phone), address=VALUES(address), 
-                notes=VALUES(notes), amount_paid=VALUES(amount_paid), status=VALUES(status)
+            INSERT INTO quotations (id, branch_id, date, type, customer, phone, address, notes, amount_paid, payment_method, status, created_by)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+            ON CONFLICT (id) DO UPDATE SET
+                date = EXCLUDED.date,
+                type = EXCLUDED.type,
+                customer = EXCLUDED.customer,
+                phone = EXCLUDED.phone,
+                address = EXCLUDED.address,
+                notes = EXCLUDED.notes,
+                amount_paid = EXCLUDED.amount_paid,
+                payment_method = EXCLUDED.payment_method,
+                status = EXCLUDED.status
+            WHERE $13::boolean
+            RETURNING id
         `;
         const itemsTotal = (items || []).reduce((sum, item) => sum + (Number(item.qty || 0) * Number(item.price || 0)), 0);
         const paidAmount = Number(amount_paid || 0);
@@ -948,21 +1281,38 @@ app.post('/api/quotations', requireAuth, async (req, res) => {
             ? (paidAmount >= itemsTotal ? 'Paid' : (paidAmount > 0 ? 'Partially Paid' : 'Unpaid'))
             : 'Draft';
         const finalStatus = status || derivedStatus;
-        await connection.query(queryQuotation, [id, branch_id, date, type, customer, phone, address, notes, amount_paid, finalStatus, req.user.id]);
+        const finalPaymentMethod = type === 'receipt' ? (payment_method || 'cash') : null;
+        const savedDocument = await connection.query(queryQuotation, [
+            documentId, branch_id, date, type, customer, phone, address, notes, amount_paid,
+            finalPaymentMethod, finalStatus, req.user.id, req.user.role === 'admin'
+        ]);
 
-        // Delete existing items for update
-        await connection.query('DELETE FROM quotation_items WHERE quotation_id = ?', [id]);
-
-        if (items && items.length > 0) {
-            const queryItems = `INSERT INTO quotation_items (quotation_id, item_name, qty, price) VALUES ?`;
-            const itemValues = items.map(item => [id, item.item, item.qty, item.price]);
-            await connection.query(queryItems, [itemValues]);
+        if (savedDocument.rowCount === 0) {
+            await connection.query('ROLLBACK');
+            return res.status(403).json({ error: 'Only admins can edit existing quotations/receipts' });
         }
 
-        await connection.commit();
-        res.json({ message: 'Quotation saved successfully' });
+        if (!allow_staff_create) {
+            await connection.query('DELETE FROM quotation_items WHERE quotation_id = $1', [documentId]);
+        }
+
+        if (items && items.length > 0) {
+            const itemValues = [documentId];
+            const itemRows = items.map((item) => {
+                const itemNameIndex = itemValues.length + 1;
+                itemValues.push(item.item, item.qty, item.price);
+                return `($1, $${itemNameIndex}, $${itemNameIndex + 1}, $${itemNameIndex + 2})`;
+            });
+            await connection.query(
+                `INSERT INTO quotation_items (quotation_id, item_name, qty, price) VALUES ${itemRows.join(', ')}`,
+                itemValues
+            );
+        }
+
+        await connection.query('COMMIT');
+        res.json({ message: 'Quotation saved successfully', id: documentId });
     } catch (error) {
-        await connection.rollback();
+        await connection.query('ROLLBACK');
         console.error("Error saving quotation:", error);
         res.status(500).json({ error: 'Failed to save quotation' });
     } finally {
@@ -973,7 +1323,7 @@ app.post('/api/quotations', requireAuth, async (req, res) => {
 app.delete('/api/quotations/:id', requireAuth, requireAdmin, async (req, res) => {
     try {
         const { id } = req.params;
-        await db.query('DELETE FROM quotations WHERE id = ?', [id]);
+        await db.query('DELETE FROM quotations WHERE id = $1', [id]);
         res.json({ message: 'Quotation deleted successfully' });
     } catch (error) {
         console.error("Error deleting quotation:", error);
@@ -1020,7 +1370,7 @@ app.post('/api/purchases', requireAuth, requireAdmin, async (req, res) => {
         await db.query(
             `INSERT INTO purchases
                 (branch_id, item_name, category, quantity, unit_cost, total_cost, supplier, notes, purchase_date, created_by)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
             [
                 targetBranchId,
                 item_name.trim(),
@@ -1053,11 +1403,11 @@ app.get('/api/purchases', requireAuth, requireAdmin, async (req, res) => {
             return res.status(400).json({ error: 'Invalid branch id' });
         }
 
-        const [rows] = await db.query(
+        const { rows: rows } = await db.query(
             `SELECT p.*, u.username AS created_by_name
              FROM purchases p
              LEFT JOIN users u ON u.id = p.created_by
-             WHERE p.branch_id = ? AND DATE_FORMAT(p.purchase_date, '%Y-%m') = ?
+             WHERE p.branch_id = $1 AND TO_CHAR(p.purchase_date, 'YYYY-MM') = $2
              ORDER BY p.purchase_date DESC, p.id DESC`,
             [targetBranchId, month]
         );
@@ -1075,12 +1425,12 @@ app.put('/api/purchases/:id/void', requireAuth, requireAdmin, async (req, res) =
             return res.status(400).json({ error: 'Invalid purchase id' });
         }
 
-        const [result] = await db.query(
-            'UPDATE purchases SET voided = 1 WHERE id = ? AND voided = 0',
+        const result = await db.query(
+            'UPDATE purchases SET voided = 1 WHERE id = $1 AND voided = 0',
             [id]
         );
-        if (!result.affectedRows) {
-            const [[purchase]] = await db.query('SELECT id, voided FROM purchases WHERE id = ?', [id]);
+        if (!result.rowCount) {
+            const { rows: [purchase] } = await db.query('SELECT id, voided FROM purchases WHERE id = $1', [id]);
             if (!purchase) {
                 return res.status(404).json({ error: 'Purchase not found' });
             }
@@ -1108,20 +1458,20 @@ app.get('/api/performance', requireAuth, requireAdmin, async (req, res) => {
             months.push(`${monthDate.getFullYear()}-${String(monthDate.getMonth() + 1).padStart(2, '0')}`);
         }
         const firstDate = `${months[0]}-01`;
-        const [accountingRows] = await db.query(
-            `SELECT DATE_FORMAT(date, '%Y-%m') AS ym,
+        const { rows: accountingRows } = await db.query(
+            `SELECT TO_CHAR(date, 'YYYY-MM') AS ym,
                     SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END) AS revenue,
                     SUM(CASE WHEN type = 'income' THEN 0 ELSE amount END) AS expenses
              FROM expenses
-             WHERE branch_id = ? AND date >= ?
-             GROUP BY ym`,
+             WHERE branch_id = $1 AND date >= $2
+             GROUP BY TO_CHAR(date, 'YYYY-MM')`,
             [branchId, firstDate]
         );
-        const [purchaseRows] = await db.query(
-            `SELECT DATE_FORMAT(purchase_date, '%Y-%m') AS ym, SUM(total_cost) AS total
+        const { rows: purchaseRows } = await db.query(
+            `SELECT TO_CHAR(purchase_date, 'YYYY-MM') AS ym, SUM(total_cost) AS total
              FROM purchases
-             WHERE branch_id = ? AND voided = 0 AND purchase_date >= ?
-             GROUP BY ym`,
+             WHERE branch_id = $1 AND voided = 0 AND purchase_date >= $2
+             GROUP BY TO_CHAR(purchase_date, 'YYYY-MM')`,
             [branchId, firstDate]
         );
 
@@ -1159,16 +1509,16 @@ app.get('/api/expenses', requireAuth, async (req, res) => {
         `;
         const params = [];
         if (branch_id) {
-            query += ' AND e.branch_id = ?';
             params.push(branch_id);
+            query += ` AND e.branch_id = $${params.length}`;
         }
         if (date) {
-            query += ' AND e.date = ?';
             params.push(date);
+            query += ` AND e.date = $${params.length}`;
         }
         query += ' ORDER BY e.created_at DESC';
 
-        const [rows] = await db.query(query, params);
+        const { rows: rows } = await db.query(query, params);
         res.json(rows);
     } catch (error) {
         console.error("Error fetching expenses:", error);
@@ -1186,7 +1536,7 @@ app.post('/api/expenses', requireAuth, requireAdmin, async (req, res) => {
         const created_by = req.user.id;
         const query = `
             INSERT INTO expenses (branch_id, category, description, amount, date, created_by)
-            VALUES (?, ?, ?, ?, ?, ?)
+            VALUES ($1, $2, $3, $4, $5, $6)
         `;
         await db.query(query, [branch_id, category, description || '', amount, date, created_by]);
         res.json({ message: 'Expense recorded successfully' });
@@ -1199,7 +1549,7 @@ app.post('/api/expenses', requireAuth, requireAdmin, async (req, res) => {
 app.delete('/api/expenses/:id', requireAuth, requireAdmin, async (req, res) => {
     try {
         const { id } = req.params;
-        await db.query('DELETE FROM expenses WHERE id = ?', [id]);
+        await db.query('DELETE FROM expenses WHERE id = $1', [id]);
         res.json({ message: 'Expense deleted successfully' });
     } catch (error) {
         console.error("Error deleting expense:", error);
@@ -1212,7 +1562,10 @@ Promise.all([
     fs.mkdir(path.join(__dirname, 'public/uploads'), { recursive: true }),
     ensureLoginHistoryTable(),
     ensurePurchasesTable(),
-    ensureUserProfilePhotoColumn()
+    ensureUserProfilePhotoColumn(),
+    ensureReceiptPaymentMethodColumn(),
+    ensureDailyCashClosesTable(),
+    ensureSequences()
 ])
     .then(() => {
         app.listen(PORT, () => {
@@ -1224,3 +1577,5 @@ Promise.all([
         await db.end();
         process.exitCode = 1;
     });
+
+
