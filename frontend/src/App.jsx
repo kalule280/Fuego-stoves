@@ -1065,7 +1065,12 @@ function App() {
       setErrorMsg('Select a stove model before confirming this sale.');
       return;
     }
+    if (draft.documentId && draft.documentType && draft.documentType !== qDocType) {
+      setErrorMsg('This document has already been saved. Keep its document type unchanged and retry recording the sale.');
+      return;
+    }
 
+    let savedDocumentId = draft.documentId || null;
     setSavingDocument(true);
     try {
       setMessage('');
@@ -1076,39 +1081,49 @@ function App() {
       const count = qRecords.filter((record) => record.type === qDocType).length + 1;
       const documentId = `${prefix}-${String(count).padStart(4, '0')}`;
 
-      const documentRecord = {
-        id: documentId,
-        branch_id: branchId,
-        type: qDocType,
-        customer: qCustomer,
-        phone: qPhone,
-        address: qAddress,
-        date: new Date().toISOString().split('T')[0],
-        items: qItems.map((item) => ({
-          item: item.item || draft.stoveName,
-          qty: item.qty,
-          price: item.price
-        })),
-        notes: qNotes,
-        amount_paid: qDocType === 'receipt' ? String(paid) : null,
-        status: qDocType === 'quotation' ? 'Draft' : getReceiptStatus(paid, total),
-        payment_method: qDocType === 'receipt' ? qPaymentMethod : null,
-        allow_staff_create: true
-      };
+      if (!savedDocumentId) {
+        const documentRecord = {
+          id: documentId,
+          branch_id: branchId,
+          type: qDocType,
+          customer: qCustomer,
+          phone: qPhone,
+          address: qAddress,
+          date: new Date().toISOString().split('T')[0],
+          items: qItems.map((item) => ({
+            item: item.item || draft.stoveName,
+            qty: item.qty,
+            price: item.price
+          })),
+          notes: qNotes,
+          amount_paid: qDocType === 'receipt' ? String(paid) : null,
+          status: qDocType === 'quotation' ? 'Draft' : getReceiptStatus(paid, total),
+          payment_method: qDocType === 'receipt' ? qPaymentMethod : null,
+          allow_staff_create: true
+        };
 
-      const savedDocument = await axios.post('/api/quotations', documentRecord);
-      const actualDocumentId = savedDocument.data?.id || documentId;
-      await recordSelectedSale(actualDocumentId);
+        const savedDocument = await axios.post('/api/quotations', documentRecord);
+        savedDocumentId = savedDocument.data?.id;
+        if (!savedDocumentId) {
+          throw new Error('The server did not return the saved document ID.');
+        }
+        setTxDocumentDraft({ ...draft, documentId: savedDocumentId, documentType: qDocType });
+      }
+
+      await recordSelectedSale(savedDocumentId);
 
       setTxDocumentChoiceOpen(false);
       setTxDocumentDraft(null);
-      setMessage(`${qDocType === 'quotation' ? 'Quotation' : 'Receipt'} saved and transaction added as pending.`);
+      setMessage(`${qDocType === 'quotation' ? 'Quotation' : 'Receipt'} ${savedDocumentId} saved and transaction added as pending.`);
       loadQuotations();
       loadData();
       setTimeout(() => setMessage(''), 3000);
     } catch (error) {
       console.error('Confirm and record sale error:', error);
-      setErrorMsg(error.response?.data?.error || 'Failed to save the document and transaction.');
+      const errorMessage = error.response?.data?.details || error.response?.data?.error || error.message || 'Unknown error.';
+      setErrorMsg(savedDocumentId
+        ? `Document ${savedDocumentId} is saved, but the pending sale was not recorded: ${errorMessage}`
+        : `Failed to save the document: ${errorMessage}`);
     } finally {
       setSavingDocument(false);
     }
@@ -2229,10 +2244,10 @@ function App() {
                           </div>
 
                           <div className="mb-4 grid grid-cols-2 gap-2">
-                            <button type="button" onClick={() => setQDocType('receipt')} className={`flex h-12 items-center justify-center gap-2 rounded-lg border font-semibold ${qDocType === 'receipt' ? 'border-secondary bg-secondary/10 text-secondary' : 'border-outline-variant/70 text-on-surface'}`}>
+                            <button type="button" onClick={() => setQDocType('receipt')} disabled={savingDocument || Boolean(txDocumentDraft?.documentId)} className={`flex h-12 items-center justify-center gap-2 rounded-lg border font-semibold disabled:cursor-not-allowed disabled:opacity-60 ${qDocType === 'receipt' ? 'border-secondary bg-secondary/10 text-secondary' : 'border-outline-variant/70 text-on-surface'}`}>
                               <span className="material-symbols-outlined">receipt</span> Receipt
                             </button>
-                            <button type="button" onClick={() => setQDocType('quotation')} className={`flex h-12 items-center justify-center gap-2 rounded-lg border font-semibold ${qDocType === 'quotation' ? 'border-secondary bg-secondary/10 text-secondary' : 'border-outline-variant/70 text-on-surface'}`}>
+                            <button type="button" onClick={() => setQDocType('quotation')} disabled={savingDocument || Boolean(txDocumentDraft?.documentId)} className={`flex h-12 items-center justify-center gap-2 rounded-lg border font-semibold disabled:cursor-not-allowed disabled:opacity-60 ${qDocType === 'quotation' ? 'border-secondary bg-secondary/10 text-secondary' : 'border-outline-variant/70 text-on-surface'}`}>
                               <span className="material-symbols-outlined">description</span> Quotation
                             </button>
                           </div>
@@ -2251,6 +2266,7 @@ function App() {
                                 setTxStoveId(String(stoveId));
                                 setTxPrice(String(model.price));
                               }}
+                              disabled={savingDocument || Boolean(txDocumentDraft?.documentId)}
                               className="mt-1 h-11 w-full rounded-lg border border-outline-variant px-3 text-on-surface outline-none focus:ring-1 focus:ring-secondary"
                             >
                               <option value="">Select a stove model...</option>
@@ -2262,13 +2278,13 @@ function App() {
 
                           <div className="grid gap-3 sm:grid-cols-2">
                             <label className="text-sm font-semibold text-on-surface">Customer name
-                              <input value={qCustomer} onChange={(event) => setQCustomer(event.target.value)} className="mt-1 h-11 w-full rounded-lg border border-outline-variant px-3 text-on-surface outline-none focus:ring-1 focus:ring-secondary" />
+                              <input value={qCustomer} onChange={(event) => setQCustomer(event.target.value)} disabled={savingDocument || Boolean(txDocumentDraft?.documentId)} className="mt-1 h-11 w-full rounded-lg border border-outline-variant px-3 text-on-surface outline-none focus:ring-1 focus:ring-secondary" />
                             </label>
                             <label className="text-sm font-semibold text-on-surface">Phone
-                              <input value={qPhone} onChange={(event) => setQPhone(event.target.value)} className="mt-1 h-11 w-full rounded-lg border border-outline-variant px-3 text-on-surface outline-none focus:ring-1 focus:ring-secondary" />
+                              <input value={qPhone} onChange={(event) => setQPhone(event.target.value)} disabled={savingDocument || Boolean(txDocumentDraft?.documentId)} className="mt-1 h-11 w-full rounded-lg border border-outline-variant px-3 text-on-surface outline-none focus:ring-1 focus:ring-secondary" />
                             </label>
                             <label className="text-sm font-semibold text-on-surface sm:col-span-2">Address
-                              <input value={qAddress} onChange={(event) => setQAddress(event.target.value)} className="mt-1 h-11 w-full rounded-lg border border-outline-variant px-3 text-on-surface outline-none focus:ring-1 focus:ring-secondary" />
+                              <input value={qAddress} onChange={(event) => setQAddress(event.target.value)} disabled={savingDocument || Boolean(txDocumentDraft?.documentId)} className="mt-1 h-11 w-full rounded-lg border border-outline-variant px-3 text-on-surface outline-none focus:ring-1 focus:ring-secondary" />
                             </label>
                           </div>
 
@@ -2280,22 +2296,28 @@ function App() {
                           {qDocType === 'receipt' && (
                             <div className="mt-4 grid gap-3 sm:grid-cols-2">
                               <label className="text-sm font-semibold text-on-surface">Amount paid
-                                <input type="number" min="0" value={qAmountPaid} onChange={(event) => setQAmountPaid(event.target.value)} className="mt-1 h-11 w-full rounded-lg border border-outline-variant px-3 outline-none focus:ring-1 focus:ring-secondary" />
+                                <input type="number" min="0" value={qAmountPaid} onChange={(event) => setQAmountPaid(event.target.value)} disabled={savingDocument || Boolean(txDocumentDraft?.documentId)} className="mt-1 h-11 w-full rounded-lg border border-outline-variant px-3 outline-none focus:ring-1 focus:ring-secondary" />
                               </label>
                               <label className="text-sm font-semibold text-on-surface">Payment method
-                                <select value={qPaymentMethod} onChange={(event) => setQPaymentMethod(event.target.value)} className="mt-1 h-11 w-full rounded-lg border border-outline-variant px-3 outline-none focus:ring-1 focus:ring-secondary"><option value="cash">Cash</option><option value="mtn">MTN Mobile Money</option><option value="airtel">Airtel Money</option></select>
+                                <select value={qPaymentMethod} onChange={(event) => setQPaymentMethod(event.target.value)} disabled={savingDocument || Boolean(txDocumentDraft?.documentId)} className="mt-1 h-11 w-full rounded-lg border border-outline-variant px-3 outline-none focus:ring-1 focus:ring-secondary"><option value="cash">Cash</option><option value="mtn">MTN Mobile Money</option><option value="airtel">Airtel Money</option></select>
                               </label>
                             </div>
                           )}
 
                           <label className="mt-4 block text-sm font-semibold text-on-surface">Notes
-                            <textarea value={qNotes} onChange={(event) => setQNotes(event.target.value)} rows={2} className="mt-1 w-full rounded-lg border border-outline-variant p-3 outline-none focus:ring-1 focus:ring-secondary resize-none" />
+                            <textarea value={qNotes} onChange={(event) => setQNotes(event.target.value)} disabled={savingDocument || Boolean(txDocumentDraft?.documentId)} rows={2} className="mt-1 w-full rounded-lg border border-outline-variant p-3 outline-none focus:ring-1 focus:ring-secondary resize-none" />
                           </label>
+
+                          {errorMsg && (
+                            <div role="alert" className="mt-4 rounded-lg border border-error/30 bg-error/10 px-4 py-3 text-sm text-error">
+                              {errorMsg}
+                            </div>
+                          )}
 
                           <div className="mt-5 flex justify-end gap-2">
                             <button type="button" onClick={() => setTxDocumentChoiceOpen(false)} className="rounded-lg border border-outline-variant/70 px-5 py-2.5 font-semibold text-on-surface-variant">Cancel</button>
                             <button type="button" onClick={confirmAndRecordTransactionDocument} disabled={savingDocument} className="rounded-lg bg-secondary px-5 py-2.5 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60">
-                              {savingDocument ? 'Saving…' : 'Confirm & Record'}
+                              {savingDocument ? 'Saving…' : txDocumentDraft?.documentId ? 'Retry Sale Record' : 'Confirm & Record'}
                             </button>
                           </div>
                         </div>
