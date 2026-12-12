@@ -843,7 +843,7 @@ function App() {
   }, [isAuthenticated, sharedReceiptToken, user?.role]);
 
   useEffect(() => {
-    if (sharedReceiptToken) return undefined;
+    if (!isAuthenticated || sharedReceiptToken) return undefined;
     setLoading(true);
     loadData(true);
     loadQuotations();
@@ -862,7 +862,7 @@ function App() {
       loadSalesTrends();
     }, 5000);
     return () => clearInterval(pollInterval);
-  }, [branchId, date, sharedReceiptToken, user?.role]);
+  }, [branchId, date, isAuthenticated, sharedReceiptToken, user?.role]);
 
   const handleImageUpload = async (stoveId, file) => {
     if (!file) return;
