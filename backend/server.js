@@ -29,23 +29,14 @@ app.use(express.json());
 app.use('/uploads', express.static(path.join(__dirname, 'public/uploads')));
 
 // --- Multer Configuration ---
-const storage = multer.diskStorage({
-    destination: (req, file, cb) => {
-        cb(null, path.join(__dirname, 'public/uploads'));
-    },
-    filename: (req, file, cb) => {
-        const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-        cb(null, uniqueSuffix + path.extname(file.originalname));
-    }
-});
-const upload = multer({ storage });
-const profilePhotoStorage = multer.diskStorage({
-    destination: (req, file, cb) => {
-        cb(null, path.join(__dirname, 'public/uploads'));
-    },
-    filename: (req, file, cb) => {
-        const extension = path.extname(file.originalname).toLowerCase();
-        cb(null, `profile-${Date.now()}-${Math.round(Math.random() * 1E9)}${extension}`);
+const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 5 * 1024 * 1024 },
+    fileFilter: (req, file, cb) => {
+        if (!file.mimetype.startsWith('image/')) {
+            return cb(new Error('Upload an image'));
+        }
+        cb(null, true);
     }
 });
 const photoExtensions = new Map([
@@ -54,7 +45,7 @@ const photoExtensions = new Map([
     ['image/webp', new Set(['.webp'])]
 ]);
 const uploadProfilePhoto = multer({
-    storage: profilePhotoStorage,
+    storage: multer.memoryStorage(),
     limits: { fileSize: 5 * 1024 * 1024 },
     fileFilter: (req, file, cb) => {
         const validExtensions = photoExtensions.get(file.mimetype);
@@ -71,6 +62,15 @@ const handleProfilePhotoUpload = (req, res, next) => {
             ? 'Profile photos must be 5 MB or smaller'
             : error.message;
         res.status(400).json({ error: message || 'Failed to upload profile photo' });
+    });
+};
+const handleProductImageUpload = (req, res, next) => {
+    upload.single('image')(req, res, (error) => {
+        if (!error) return next();
+        const message = error.code === 'LIMIT_FILE_SIZE'
+            ? 'Product images must be 5 MB or smaller'
+            : error.message;
+        res.status(400).json({ error: message || 'Failed to upload product image' });
     });
 };
 
@@ -115,11 +115,27 @@ const ensurePurchasesTable = async () => {
 
 const ensureUserProfilePhotoColumn = async () => {
     const { rows: columns } = await db.query(
-        `SELECT column_name FROM information_schema.columns
+        `SELECT column_name, data_type FROM information_schema.columns
          WHERE table_schema = 'public' AND table_name = 'users'`
     );
-    if (!columns.some((column) => column.column_name === 'profile_photo_url')) {
-        await db.query('ALTER TABLE users ADD COLUMN profile_photo_url VARCHAR(255) NULL');
+    const photoColumn = columns.find((column) => column.column_name === 'profile_photo_url');
+    if (!photoColumn) {
+        await db.query('ALTER TABLE users ADD COLUMN profile_photo_url TEXT NULL');
+    } else if (photoColumn.data_type !== 'text') {
+        await db.query('ALTER TABLE users ALTER COLUMN profile_photo_url TYPE TEXT');
+    }
+};
+
+const ensureStoveImageColumn = async () => {
+    const { rows: columns } = await db.query(
+        `SELECT column_name, data_type FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'stoves'`
+    );
+    const imageColumn = columns.find((column) => column.column_name === 'image_url');
+    if (!imageColumn) {
+        await db.query('ALTER TABLE stoves ADD COLUMN image_url TEXT');
+    } else if (imageColumn.data_type !== 'text') {
+        await db.query('ALTER TABLE stoves ALTER COLUMN image_url TYPE TEXT');
     }
 };
 
@@ -314,7 +330,6 @@ app.post('/api/users/:id/photo', requireAuth, authorizeProfilePhotoUpload, handl
     try {
         const id = Number(req.params.id);
         if (!Number.isInteger(id) || id < 1) {
-            if (req.file) await fs.unlink(req.file.path);
             return res.status(400).json({ error: 'Invalid user id' });
         }
         if (!req.file) {
@@ -326,11 +341,10 @@ app.post('/api/users/:id/photo', requireAuth, authorizeProfilePhotoUpload, handl
             [id]
         );
         if (!existingUser) {
-            await fs.unlink(req.file.path);
             return res.status(404).json({ error: 'User not found' });
         }
 
-        const photoUrl = `/uploads/${req.file.filename}`;
+        const photoUrl = `data:${req.file.mimetype};base64,${req.file.buffer.toString('base64')}`;
         const result = await db.query('UPDATE users SET profile_photo_url = $1 WHERE id = $2', [photoUrl, id]);
         if (!result.rowCount && existingUser.profile_photo_url !== photoUrl) {
             throw new Error('Profile photo update did not affect the user record');
@@ -349,15 +363,6 @@ app.post('/api/users/:id/photo', requireAuth, authorizeProfilePhotoUpload, handl
         }
         res.json({ ok: true, profile_photo_url: photoUrl });
     } catch (error) {
-        if (req.file) {
-            try {
-                await fs.unlink(req.file.path);
-            } catch (cleanupError) {
-                if (cleanupError.code !== 'ENOENT') {
-                    console.error('Failed to clean up profile photo:', cleanupError);
-                }
-            }
-        }
         console.error('Error saving profile photo:', error);
         res.status(500).json({ error: 'Failed to save profile photo' });
     }
@@ -614,13 +619,13 @@ app.post('/api/stoves', requireAuth, requireAdmin, async (req, res) => {
 });
 
 // POST route to upload image for a stove
-app.post('/api/stoves/:id/image', requireAuth, requireAdmin, upload.single('image'), async (req, res) => {
+app.post('/api/stoves/:id/image', requireAuth, requireAdmin, handleProductImageUpload, async (req, res) => {
     try {
         if (!req.file) {
             return res.status(400).json({ error: 'No image uploaded' });
         }
         const stoveId = req.params.id;
-        const imageUrl = `/uploads/${req.file.filename}`;
+        const imageUrl = `data:${req.file.mimetype};base64,${req.file.buffer.toString('base64')}`;
         
         await db.query('UPDATE stoves SET image_url = $1 WHERE id = $2', [imageUrl, stoveId]);
         res.json({ success: true, image_url: imageUrl, message: 'Image uploaded successfully' });
@@ -1563,6 +1568,7 @@ Promise.all([
     ensureLoginHistoryTable(),
     ensurePurchasesTable(),
     ensureUserProfilePhotoColumn(),
+    ensureStoveImageColumn(),
     ensureReceiptPaymentMethodColumn(),
     ensureDailyCashClosesTable(),
     ensureSequences()

@@ -1,6 +1,11 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
+const getImageUrl = (path) => {
+  if (!path) return "";
+  if (path.startsWith("http") || path.startsWith("data:")) return path;
+  return `${API_URL}${path.startsWith("/") ? "" : "/"}${path}`;
+};
 axios.defaults.baseURL = API_URL;
 
 import './App.css';
@@ -1567,7 +1572,7 @@ function App() {
               <div className="flex items-center gap-3 min-w-0">
                 {user?.profile_photo_url ? (
                   <img
-                    src={`${user.profile_photo_url}`}
+                    src={getImageUrl(user.profile_photo_url)}
                     alt={`${user.name || 'User'} profile`}
                     className="h-10 w-10 rounded-full border border-slate-200 object-cover dark:border-slate-700"
                   />
@@ -1887,7 +1892,7 @@ function App() {
                                     }`}
                                   >
                                     {m.image_url ? (
-                                      <img src={`${m.image_url}`} alt={displayName} className="h-full w-full object-cover" />
+                                      <img src={getImageUrl(m.image_url)} alt={displayName} className="h-full w-full object-cover" />
                                     ) : (
                                       <span className="material-symbols-outlined text-[20px]">local_fire_department</span>
                                     )}
@@ -1937,7 +1942,7 @@ function App() {
                               <div className="flex items-center gap-3">
                                 <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white relative overflow-hidden group">
                                   {selectedStove.image_url ? (
-                                          <img src={`${selectedStove.image_url}`} alt={selectedStove.name.replace(/\bMidium\b/i, 'Medium')} className="w-full h-full object-cover" />
+                                          <img src={getImageUrl(selectedStove.image_url)} alt={selectedStove.name.replace(/\bMidium\b/i, 'Medium')} className="w-full h-full object-cover" />
                                   ) : (
                                     <span className="material-symbols-outlined text-[20px]">local_fire_department</span>
                                   )}
@@ -3963,7 +3968,7 @@ function App() {
                                   <div className="flex items-center gap-2">
                                     {listedUser.profile_photo_url ? (
                                       <img
-                                        src={`${listedUser.profile_photo_url}`}
+                                        src={getImageUrl(listedUser.profile_photo_url)}
                                         alt={`${listedUser.name} profile`}
                                         className="h-10 w-10 rounded-full border border-outline-variant object-cover"
                                       />
