@@ -139,6 +139,22 @@ const ensureStoveImageColumn = async () => {
     }
 };
 
+const ensureTransactionDocumentIdColumn = async () => {
+    const { rows: columns } = await db.query(
+        `SELECT column_name FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'transactions'`
+    );
+    const addedDocumentIdColumn = !columns.some((column) => column.column_name === 'document_id');
+    if (addedDocumentIdColumn) {
+        await db.query('ALTER TABLE transactions ADD COLUMN document_id VARCHAR(50) NULL');
+        await db.query(`
+            UPDATE transactions
+            SET document_id = substring(notes FROM 'Ref: ([A-Z]+-[0-9]+)')
+            WHERE document_id IS NULL AND notes ~ 'Ref: [A-Z]+-[0-9]+'
+        `);
+    }
+};
+
 const ensureReceiptPaymentMethodColumn = async () => {
     const { rows: columns } = await db.query(
         `SELECT column_name FROM information_schema.columns
@@ -779,6 +795,12 @@ app.post('/api/transaction', requireAuth, async (req, res) => {
             return res.status(400).json({ error: 'Missing required fields' });
         }
 
+        const actionType = String(type).toLowerCase();
+        if (actionType !== 'sale' && !is_cancel && (typeof notes !== 'string' || !notes.trim())) {
+            const actionLabel = actionType.charAt(0).toUpperCase() + actionType.slice(1);
+            return res.status(400).json({ error: `A reason is required when marking a stove as ${actionLabel}.` });
+        }
+
         if (type === 'sale' && !is_cancel) {
             if (!document_id) {
                 return res.status(400).json({ error: 'A quotation or receipt must be saved before recording this sale.' });
@@ -823,8 +845,8 @@ app.post('/api/transaction', requireAuth, async (req, res) => {
                 ),
                 transaction_insert AS (
                     INSERT INTO transactions
-                        (id, branch_id, record_date, stove_id, type, qty, price, notes, created_by, staff_name, status)
-                    SELECT $10, $1, $2, $3, 'sale', $6, $11, $12, $13, $14, 'pending'
+                        (id, branch_id, record_date, stove_id, type, qty, price, notes, created_by, staff_name, status, document_id)
+                    SELECT $10, $1, $2, $3, 'sale', $6, $11, $12, $13, $14, 'pending', $5
                     FROM inventory_upsert
                     RETURNING id
                 )
@@ -893,9 +915,9 @@ app.post('/api/transaction', requireAuth, async (req, res) => {
             const txPrice = price || 0;
             const txNotes = notes || '';
             await db.query(`
-                INSERT INTO transactions (id, branch_id, record_date, stove_id, type, qty, price, notes, created_by, staff_name, status)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'pending')
-            `, [txId, branch_id, date, stove_id, type, qty, txPrice, txNotes, req.user.id, staff_name || null]);
+                INSERT INTO transactions (id, branch_id, record_date, stove_id, type, qty, price, notes, created_by, staff_name, status, document_id)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'pending', $11)
+            `, [txId, branch_id, date, stove_id, type, qty, txPrice, txNotes, req.user.id, staff_name || null, document_id || null]);
         }
 
         res.json({ success: true, message: 'Transaction recorded and inventory updated successfully!' });
@@ -914,7 +936,13 @@ app.get('/api/transactions', async (req, res) => {
         }
 
         const query = `
-            SELECT t.*, s.name as stoveName, u.name as created_by_name 
+            SELECT
+                t.*,
+                s.name AS stoveName,
+                s.image_url AS stove_image,
+                u.name AS created_by_name,
+                INITCAP(t.type) AS action_type,
+                COALESCE(t.document_id, substring(t.notes FROM 'Ref: ([A-Z]+-[0-9]+)')) AS receipt_id
             FROM transactions t
             LEFT JOIN stoves s ON t.stove_id = s.id
             LEFT JOIN users u ON t.created_by = u.id
@@ -1569,6 +1597,7 @@ Promise.all([
     ensurePurchasesTable(),
     ensureUserProfilePhotoColumn(),
     ensureStoveImageColumn(),
+    ensureTransactionDocumentIdColumn(),
     ensureReceiptPaymentMethodColumn(),
     ensureDailyCashClosesTable(),
     ensureSequences()

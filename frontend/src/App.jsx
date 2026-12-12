@@ -233,6 +233,7 @@ function App() {
   const [txNotes, setTxNotes] = useState('');
   const [txStaffName, setTxStaffName] = useState('');
   const [recentTransactions, setRecentTransactions] = useState([]);
+  const [previewImage, setPreviewImage] = useState(null);
   const [txDocumentChoiceOpen, setTxDocumentChoiceOpen] = useState(false);
   const [txDocumentDraft, setTxDocumentDraft] = useState(null);
   const [qCreateBoth, setQCreateBoth] = useState(false);
@@ -439,6 +440,11 @@ function App() {
           name: t.stoveName,
           stove_id: t.stove_id,
           type: t.type.charAt(0).toUpperCase() + t.type.slice(1),
+          action_type: t.action_type || t.type.charAt(0).toUpperCase() + t.type.slice(1),
+          stove_image: t.stove_image || t.image_url || null,
+          notes: t.notes || '',
+          document_id: t.document_id || t.receipt_id || null,
+          receipt_id: t.receipt_id || t.document_id || null,
           qty: t.qty,
           price: t.price ? `${Number(t.price).toLocaleString()} UGX` : '0 UGX',
           date: new Date(t.record_date).toLocaleDateString('en-GB', {day: '2-digit', month: 'short', year: 'numeric'}),
@@ -531,6 +537,35 @@ function App() {
         })));
       })
       .catch(err => console.error("Error loading quotations:", err));
+  };
+
+  const viewLinkedDocument = async (documentId) => {
+    try {
+      let document = qRecords.find((record) => String(record.id) === String(documentId));
+      if (!document) {
+        const { data } = await axios.get(`/api/quotations?branch_id=${branchId}`);
+        const records = data.map((record) => ({
+          ...record,
+          customer: record.customer === 'Walk-in Customer' ? '' : record.customer || ''
+        }));
+        setQRecords(records);
+        document = records.find((record) => String(record.id) === String(documentId));
+      }
+
+      if (!document) {
+        setErrorMsg('The linked receipt or quotation could not be found.');
+        return;
+      }
+
+      setActiveTab('quotations');
+      setQListMode('documents');
+      setQEditing(document);
+      setQDocType(document.type);
+      setQView('preview');
+    } catch (error) {
+      console.error('Error opening linked receipt or quotation:', error);
+      setErrorMsg(error.response?.data?.error || 'Failed to open the linked receipt or quotation.');
+    }
   };
 
   const loadExpenses = () => {
@@ -963,6 +998,12 @@ function App() {
       return;
     }
 
+    if (txType !== 'sale' && !String(txNotes || '').trim()) {
+      const actionLabel = txType.charAt(0).toUpperCase() + txType.slice(1);
+      setErrorMsg(`A reason is required when marking a stove as ${actionLabel}.`);
+      return;
+    }
+
     const matchedStove = inventory.find(s => s.stove_id === Number(txStoveId));
     if (!matchedStove) {
       setErrorMsg('Please select a valid stove model.');
@@ -991,6 +1032,11 @@ function App() {
         name: matchedStove.name,
         stove_id: Number(txStoveId),
         type: txType.charAt(0).toUpperCase() + txType.slice(1),
+        action_type: txType.charAt(0).toUpperCase() + txType.slice(1),
+        stove_image: matchedStove.image_url || null,
+        notes: txNotes || '',
+        document_id: null,
+        receipt_id: null,
         qty: Number(txQty),
         price: txPrice ? `${Number(txPrice).toLocaleString()} UGX` : '0 UGX',
         time: 'Just now',
@@ -1132,6 +1178,11 @@ function App() {
       name: draft.stoveName,
       stove_id: draft.stoveId,
       type: 'Sale',
+      action_type: 'Sale',
+      stove_image: inventory.find((item) => Number(item.stove_id) === Number(draft.stoveId))?.image_url || null,
+      notes: `${draft.notes ? `${draft.notes} ` : ''}[Ref: ${documentId}]`,
+      document_id: documentId,
+      receipt_id: documentId,
       qty: draft.qty,
       price: draft.price ? `${draft.price.toLocaleString()} UGX` : '0 UGX',
       time: 'Just now',
@@ -2140,7 +2191,9 @@ function App() {
                     </div>
 
                     <div>
-                      <label className="font-label-sm text-label-sm text-on-surface-variant uppercase tracking-wide block mb-2 font-semibold">Notes (Optional)</label>
+                      <label className="font-label-sm text-label-sm text-on-surface-variant uppercase tracking-wide block mb-2 font-semibold">
+                        {txType === 'sale' ? 'Notes (Optional)' : 'Reason (Required)'}
+                      </label>
                       <input 
                         value={txNotes} 
                         onChange={(e) => setTxNotes(e.target.value)} 
@@ -2308,6 +2361,7 @@ function App() {
                             { id: "damaged", label: "Damaged", icon: "warning", color: "text-red-500", bg: "bg-red-500/10 border-red-500/20" },
                             { id: "returned", label: "Returned", icon: "replay", color: "text-teal-500", bg: "bg-teal-500/10 border-teal-500/20" },
                           ].find(t => t.id === e.type.toLowerCase()) || { id: "sale", label: "Sale", icon: "arrow_circle_down", color: "text-orange-500", bg: "bg-orange-500/10 border-orange-500/20" };
+                          const linkedDocumentId = e.receipt_id || e.document_id;
 
                           return (
                             <div key={idx} className="bg-surface-container-low border border-outline-variant/60 rounded-xl flex items-start gap-3 p-3 shadow-sm">
@@ -2316,7 +2370,28 @@ function App() {
                               </div>
                               <div className="flex-1 min-w-0">
                                 <div className="flex items-center justify-between gap-2">
-                                  <span className="font-label-md text-label-md text-on-surface font-semibold truncate">{e.name}</span>
+                                  <div className="flex min-w-0 items-center gap-2">
+                                    {e.stove_image && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setPreviewImage(getImageUrl(e.stove_image))}
+                                        className="h-10 w-10 shrink-0 overflow-hidden rounded-md border border-outline-variant"
+                                        aria-label={`View ${e.name} image`}
+                                      >
+                                        <img src={getImageUrl(e.stove_image)} alt="" className="h-full w-full object-cover" />
+                                      </button>
+                                    )}
+                                    <span className="font-label-md text-label-md text-on-surface font-semibold truncate">{e.name}</span>
+                                    {e.stove_image && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setPreviewImage(getImageUrl(e.stove_image))}
+                                        className="shrink-0 text-xs font-semibold text-secondary hover:underline"
+                                      >
+                                        View Image
+                                      </button>
+                                    )}
+                                  </div>
                                   <span className={`font-label-sm text-label-sm font-semibold flex-shrink-0 ${actionMeta.color}`}>
                                     {actionMeta.label} · {e.qty}
                                   </span>
@@ -2353,7 +2428,19 @@ function App() {
                                   </div>
                                 </div>
                                 {e.notes && (
-                                  <div className="font-body-sm text-body-sm text-outline mt-1 italic truncate">{e.notes}</div>
+                                  <div className="mt-2 rounded-md border-l-4 border-amber-500 bg-amber-50 px-3 py-2 text-sm text-amber-900 whitespace-pre-wrap break-words dark:bg-amber-950/30 dark:text-amber-200">
+                                    <span className="font-semibold">Reason: </span>{e.notes}
+                                  </div>
+                                )}
+                                {e.action_type === 'Sale' && linkedDocumentId && (
+                                  <button
+                                    type="button"
+                                    onClick={() => viewLinkedDocument(linkedDocumentId)}
+                                    className="mt-2 inline-flex items-center gap-1 rounded-md border border-secondary/30 px-2.5 py-1 text-xs font-semibold text-secondary hover:bg-secondary/10"
+                                  >
+                                    <span className="material-symbols-outlined text-sm">receipt_long</span>
+                                    View Receipt
+                                  </button>
                                 )}
                               </div>
                             </div>
@@ -4413,6 +4500,31 @@ function App() {
             <span className="font-label-sm text-label-sm mt-1">Quotes</span>
           </button>
         </nav>
+
+        {previewImage && (
+          <div
+            className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Stove image preview"
+            onClick={() => setPreviewImage(null)}
+          >
+            <button
+              type="button"
+              onClick={() => setPreviewImage(null)}
+              className="absolute right-4 top-4 rounded-full bg-white/15 p-2 text-white hover:bg-white/25"
+              aria-label="Close image preview"
+            >
+              <span className="material-symbols-outlined">close</span>
+            </button>
+            <img
+              src={previewImage}
+              alt="Full-size stove"
+              onClick={(event) => event.stopPropagation()}
+              className="max-h-[90vh] max-w-[90vw] rounded-lg object-contain shadow-2xl"
+            />
+          </div>
+        )}
 
         {showAddProduct && (
           <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
