@@ -104,3 +104,108 @@ code {
   padding: 4px 8px;
   background: var(--code-bg);
 }
+
+/* Fuego staggered welcome splash animations */
+@keyframes fuegoBarIn {
+  0% {
+    opacity: 0;
+    transform: translateY(-28px) scaleY(0.6);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scaleY(1);
+  }
+}
+
+@keyframes fuegoWordReveal {
+  0% {
+    opacity: 0;
+    transform: translateX(-24px);
+    clip-path: inset(0 100% 0 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+    clip-path: inset(0 0% 0 0);
+  }
+}
+
+@keyframes fuegoSubUp {
+  0% {
+    opacity: 0;
+    transform: translateY(14px);
+    letter-spacing: 0.14em;
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+    letter-spacing: 0.02em;
+  }
+}
+
+@keyframes fuegoWelcomeUp {
+  0% {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fuegoSplashExit {
+  0%, 82% {
+    opacity: 1;
+    backdrop-filter: blur(8px);
+  }
+  100% {
+    opacity: 0;
+    backdrop-filter: blur(0px);
+    pointer-events: none;
+  }
+}
+
+.anim-fuego-bar {
+  opacity: 0;
+  animation: fuegoBarIn 0.45s cubic-bezier(0.22, 1, 0.36, 1) 0.05s forwards;
+}
+
+.anim-fuego-title {
+  opacity: 0;
+  animation: fuegoWordReveal 0.55s cubic-bezier(0.22, 1, 0.36, 1) 0.3s forwards;
+}
+
+.anim-fuego-sub {
+  opacity: 0;
+  animation: fuegoSubUp 0.45s cubic-bezier(0.22, 1, 0.36, 1) 0.65s forwards;
+}
+
+.anim-fuego-welcome {
+  opacity: 0;
+  animation: fuegoWelcomeUp 0.5s cubic-bezier(0.22, 1, 0.36, 1) 0.95s forwards;
+}
+
+.anim-fuego-role {
+  opacity: 0;
+  animation: fuegoWelcomeUp 0.45s cubic-bezier(0.22, 1, 0.36, 1) 1.2s forwards;
+}
+
+.anim-fuego-overlay {
+  animation: fuegoSplashExit 2.6s ease-in-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-fuego-bar,
+  .anim-fuego-title,
+  .anim-fuego-sub,
+  .anim-fuego-welcome,
+  .anim-fuego-role,
+  .anim-fuego-overlay {
+    animation: none;
+    opacity: 1;
+    transform: none;
+    clip-path: none;
+    backdrop-filter: none;
+  }
+}

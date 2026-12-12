@@ -1419,14 +1419,32 @@ function App() {
   return (
     <div className="font-body-md text-body-md antialiased min-h-screen flex bg-background">
       {showWelcome && (
-        <div className="welcome-screen" role="status" aria-live="polite">
-          <div className="welcome-content">
-            <div className="welcome-logo">
-              <FuegoLogo />
+        <div className="anim-fuego-overlay fixed inset-0 z-[120] flex flex-col items-center justify-center bg-white/90 px-6 text-center" role="status" aria-live="polite">
+          <div className="mb-6 flex flex-col items-center">
+            <div className="flex items-center">
+              <svg
+                width="42"
+                height="58"
+                viewBox="0 0 42 58"
+                className="anim-fuego-bar -mr-2 shrink-0"
+                aria-hidden="true"
+              >
+                <polygon points="16,0 42,0 26,58 0,58" fill="#E31E24" />
+              </svg>
+              <span className="anim-fuego-title text-5xl font-black tracking-tight text-[#1E2532] sm:text-6xl">
+                FUEGO
+              </span>
             </div>
-            <h1>Welcome to Fuego Uganda</h1>
-            <p>{user?.name || user?.username ? `Good to have you, ${user.name || user.username}.` : 'Your workspace is ready.'}</p>
+            <span className="anim-fuego-sub mt-1 pl-6 text-base font-bold text-[#E31E24] sm:text-lg">
+              Uganda Limited
+            </span>
           </div>
+          <h1 className="anim-fuego-welcome text-3xl font-extrabold tracking-tight text-[#1E2532] sm:text-5xl">
+            Welcome to Fuego Uganda
+          </h1>
+          <p className="anim-fuego-role mt-3 text-base font-medium text-slate-600 sm:text-xl">
+            Good to have you, {user?.role || user?.name || 'Team'}.
+          </p>
         </div>
       )}
       {mobileMenuOpen && (
