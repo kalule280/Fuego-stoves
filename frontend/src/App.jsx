@@ -1496,26 +1496,6 @@ function App() {
           </button>
         </div>
 
-        <div className="px-lg pb-3 border-b border-outline-variant">
-          <button
-            type="button"
-            role="switch"
-            aria-checked={darkMode}
-            onClick={() => setDarkMode(!darkMode)}
-            className="w-full flex items-center justify-between px-4 py-3 rounded-full hover:bg-surface-container-high transition-all text-on-surface-variant"
-          >
-            <div className="flex items-center gap-4">
-              <span className="material-symbols-outlined" style={{ fontVariationSettings: "'FILL' 1" }}>
-                {darkMode ? 'light_mode' : 'dark_mode'}
-              </span>
-              <span className="font-label-md text-label-md">{darkMode ? 'Light Mode' : 'Dark Mode'}</span>
-            </div>
-            <div className={`w-12 h-7 rounded-full flex items-center px-1 transition-colors ${darkMode ? 'bg-secondary-container' : 'bg-outline-variant'}`}>
-              <div className={`w-5 h-5 rounded-full bg-white shadow-md transform transition-transform ${darkMode ? 'translate-x-5' : 'translate-x-0'}`} />
-            </div>
-          </button>
-        </div>
-
         <ul className="flex flex-col gap-2 flex-grow overflow-y-auto no-scrollbar">
           <li>
             <button
@@ -1679,7 +1659,7 @@ function App() {
               </div>
             )}
 
-            <div className="mt-2 flex items-center justify-between gap-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/50 p-3 shadow-sm">
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/50 p-3 shadow-sm">
               <div className="flex items-center gap-3 min-w-0">
                 {user?.profile_photo_url ? (
                   <img
@@ -1713,13 +1693,30 @@ function App() {
                 </div>
               </div>
 
-              <button
-                onClick={handleLogout}
-                className="inline-flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-semibold text-red-600 hover:bg-red-100 transition-colors dark:border-red-900/60 dark:bg-red-950/20 dark:text-red-300 dark:hover:bg-red-900/30"
-              >
-                <span className="material-symbols-outlined text-[18px]">logout</span>
-                Sign Out
-              </button>
+              <div className="ml-auto flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={darkMode}
+                  onClick={() => setDarkMode(!darkMode)}
+                  className="inline-flex items-center gap-3 rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <span className="material-symbols-outlined text-[18px]">
+                    {darkMode ? 'light_mode' : 'dark_mode'}
+                  </span>
+                  <span>{darkMode ? 'Light Mode' : 'Dark Mode'}</span>
+                  <span className={`flex h-6 w-11 items-center rounded-full px-1 transition-colors ${darkMode ? 'bg-secondary-container' : 'bg-slate-300 dark:bg-slate-600'}`}>
+                    <span className={`h-4 w-4 rounded-full bg-white shadow transition-transform ${darkMode ? 'translate-x-5' : 'translate-x-0'}`} />
+                  </span>
+                </button>
+                <button
+                  onClick={handleLogout}
+                  className="inline-flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-semibold text-red-600 hover:bg-red-100 transition-colors dark:border-red-900/60 dark:bg-red-950/20 dark:text-red-300 dark:hover:bg-red-900/30"
+                >
+                  <span className="material-symbols-outlined text-[18px]">logout</span>
+                  Sign Out
+                </button>
+              </div>
             </div>
 
             {/* Tab: Dashboard (Overview) */}
