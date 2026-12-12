@@ -2375,7 +2375,7 @@ function App() {
                         </p>
                       </div>
                     ) : (
-                      <div className="flex flex-col gap-2.5 max-h-[420px] overflow-y-auto pr-1 no-scrollbar">
+                      <div className="flex flex-col gap-2.5 pr-1">
                         {recentTransactions.map((e, idx) => {
                           const actionMeta = [
                             { id: "sale", label: "Sale", icon: "arrow_circle_down", color: "text-orange-500", bg: "bg-orange-500/10 border-orange-500/20" },
