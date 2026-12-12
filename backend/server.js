@@ -938,7 +938,7 @@ app.get('/api/transactions', async (req, res) => {
         const query = `
             SELECT
                 t.*,
-                s.name AS stoveName,
+                s.name AS "stoveName",
                 s.image_url AS stove_image,
                 u.name AS created_by_name,
                 INITCAP(t.type) AS action_type,

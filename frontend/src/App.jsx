@@ -2370,7 +2370,7 @@ function App() {
                               </div>
                               <div className="flex-1 min-w-0">
                                 <div className="flex items-center justify-between gap-2">
-                                  <div className="flex min-w-0 items-center gap-2">
+                                  <div className="flex min-w-0 flex-1 items-center gap-2">
                                     {e.stove_image && (
                                       <button
                                         type="button"
@@ -2381,7 +2381,7 @@ function App() {
                                         <img src={getImageUrl(e.stove_image)} alt="" className="h-full w-full object-cover" />
                                       </button>
                                     )}
-                                    <span className="font-label-md text-label-md text-on-surface font-semibold truncate">{e.name}</span>
+                                    <span className="min-w-0 flex-1 font-label-md text-label-md text-on-surface font-semibold truncate" title={e.name}>{e.name}</span>
                                     {e.stove_image && (
                                       <button
                                         type="button"
@@ -2861,7 +2861,7 @@ function App() {
                               amount_paid: qDocType === "receipt" ? String(paidAmt) : null,
                               status: qDocType === "quotation" ? "Draft" : getReceiptStatus(paidAmt, totalAmt),
                               payment_method: qDocType === "receipt" ? qPaymentMethod : null,
-                              allow_staff_create: Boolean(txDocumentDraft)
+                              allow_staff_create: !qEditing
                             };
 
                             const documentResponse = await axios.post('/api/quotations', rec);
@@ -2909,7 +2909,7 @@ function App() {
                             setTimeout(() => setMessage(""), 3000);
                           } catch (err) {
                             console.error("Save error:", err);
-                            setErrorMsg("Failed to save. Please try again.");
+                            setErrorMsg(err.response?.data?.error || "Failed to save. Please try again.");
                             setTimeout(() => setErrorMsg(""), 3000);
                           } finally {
                             setSavingDocument(false);
