@@ -1496,6 +1496,26 @@ function App() {
           </button>
         </div>
 
+        <div className="px-lg pb-3 border-b border-outline-variant">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={darkMode}
+            onClick={() => setDarkMode(!darkMode)}
+            className="w-full flex items-center justify-between px-4 py-3 rounded-full hover:bg-surface-container-high transition-all text-on-surface-variant"
+          >
+            <div className="flex items-center gap-4">
+              <span className="material-symbols-outlined" style={{ fontVariationSettings: "'FILL' 1" }}>
+                {darkMode ? 'light_mode' : 'dark_mode'}
+              </span>
+              <span className="font-label-md text-label-md">{darkMode ? 'Light Mode' : 'Dark Mode'}</span>
+            </div>
+            <div className={`w-12 h-7 rounded-full flex items-center px-1 transition-colors ${darkMode ? 'bg-secondary-container' : 'bg-outline-variant'}`}>
+              <div className={`w-5 h-5 rounded-full bg-white shadow-md transform transition-transform ${darkMode ? 'translate-x-5' : 'translate-x-0'}`} />
+            </div>
+          </button>
+        </div>
+
         <ul className="flex flex-col gap-2 flex-grow overflow-y-auto no-scrollbar">
           <li>
             <button
@@ -1564,22 +1584,6 @@ function App() {
           )}
         </ul>
 
-        <div className="px-lg pt-4 border-t border-outline-variant mt-auto">
-          <button
-            onClick={() => setDarkMode(!darkMode)}
-            className="w-full flex items-center justify-between px-4 py-3 rounded-full hover:bg-surface-container-high transition-all text-on-surface-variant"
-          >
-            <div className="flex items-center gap-4">
-              <span className="material-symbols-outlined" style={{ fontVariationSettings: "'FILL' 1" }}>
-                {darkMode ? 'light_mode' : 'dark_mode'}
-              </span>
-              <span className="font-label-md text-label-md">{darkMode ? 'Light Mode' : 'Dark Mode'}</span>
-            </div>
-            <div className={`w-12 h-7 rounded-full flex items-center px-1 transition-colors ${darkMode ? 'bg-secondary-container' : 'bg-outline-variant'}`}>
-              <div className={`w-5 h-5 rounded-full bg-white shadow-md transform transition-transform ${darkMode ? 'translate-x-5' : 'translate-x-0'}`} />
-            </div>
-          </button>
-        </div>
       </nav>
 
       {/* Main Content Area */}
