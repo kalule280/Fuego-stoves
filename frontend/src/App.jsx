@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import axios from 'axios';
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
 const getImageUrl = (path) => {
@@ -25,13 +25,18 @@ axios.interceptors.request.use((config) => {
   return config;
 }, (error) => Promise.reject(error));
 
-// Auto-logout on 401 (expired or invalid token)
+// Return to login when a protected API request is unauthorized.
 axios.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401 && sessionStorage.getItem('fuego-token')) {
+    const requestUrl = String(error.config?.url || '');
+    const unauthorized = error.response?.status === 401
+      && String(error.response?.data?.error || '').startsWith('Unauthorized:')
+      && !requestUrl.includes('/api/auth/login');
+    if (unauthorized) {
       sessionStorage.removeItem('fuego-token');
       sessionStorage.removeItem('fuego-user');
+      delete axios.defaults.headers.common.Authorization;
       window.location.reload();
     }
     return Promise.reject(error);
@@ -156,8 +161,27 @@ function App() {
   const [branchSalesLoading, setBranchSalesLoading] = useState(false);
   const [salesTrends, setSalesTrends] = useState({ daily: [], monthly: [] });
   const [salesTrendsLoading, setSalesTrendsLoading] = useState(false);
-  const [message, setMessage] = useState('');
+  const [message, setMessageState] = useState('');
+  const messageTimeoutRef = useRef(null);
+  const setMessage = useCallback((nextMessage) => {
+    setMessageState(nextMessage);
+    if (messageTimeoutRef.current !== null) {
+      window.clearTimeout(messageTimeoutRef.current);
+    }
+    messageTimeoutRef.current = nextMessage
+      ? window.setTimeout(() => {
+        setMessageState('');
+        messageTimeoutRef.current = null;
+      }, 40000)
+      : null;
+  }, []);
   const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => () => {
+    if (messageTimeoutRef.current !== null) {
+      window.clearTimeout(messageTimeoutRef.current);
+    }
+  }, []);
 
   // Auth State
   const [isAuthenticated, setIsAuthenticated] = useState(() => !!sessionStorage.getItem('fuego-token'));
@@ -176,6 +200,7 @@ function App() {
 
   const handleLogin = async (username, password) => {
     setLoginError('');
+    setErrorMsg('');
     try {
       const res = await axios.post('/api/auth/login', { username, password });
       sessionStorage.setItem('fuego-token', res.data.token);
@@ -520,7 +545,6 @@ function App() {
       });
       setDayClose(response.data);
       setMessage('Day-close summary saved.');
-      setTimeout(() => setMessage(''), 3000);
     } catch (error) {
       setErrorMsg(error.response?.data?.error || 'Failed to save day-close summary.');
     } finally {
@@ -850,7 +874,6 @@ function App() {
       if (res.data.success) {
         setMessage(res.data.message);
         loadData(); // Refresh to get the new image
-        setTimeout(() => setMessage(''), 3000);
       }
     } catch (err) {
       console.error('Upload failed', err);
@@ -875,7 +898,6 @@ function App() {
       if (res.data.success) {
         setMessage(res.data.message);
         loadData();
-        setTimeout(() => setMessage(''), 3000);
       }
     } catch (err) {
       console.error('Update failed', err);
@@ -1117,7 +1139,6 @@ function App() {
       setMessage(`${qDocType === 'quotation' ? 'Quotation' : 'Receipt'} ${savedDocumentId} saved and transaction added as pending.`);
       loadQuotations();
       loadData();
-      setTimeout(() => setMessage(''), 3000);
     } catch (error) {
       console.error('Confirm and record sale error:', error);
       const errorMessage = error.response?.data?.details || error.response?.data?.error || error.message || 'Unknown error.';
@@ -1236,7 +1257,6 @@ function App() {
       setRecentTransactions(prev => prev.filter(t => t.id !== trx.id));
       loadData(); // refresh to recalculate closing stock
       setMessage('Transaction canceled successfully.');
-      setTimeout(() => setMessage(''), 3000);
     } catch (err) {
       console.error(err);
       setErrorMsg('Failed to cancel transaction.');
@@ -1257,7 +1277,6 @@ function App() {
       loadExpenses(); // Reload accounting tab to show new income
       
       setMessage('Transaction confirmed and added to Accounting.');
-      setTimeout(() => setMessage(''), 3000);
     } catch (err) {
       console.error(err);
       setErrorMsg(err.response?.data?.error || 'Failed to confirm transaction.');
@@ -1645,7 +1664,7 @@ function App() {
                 <span className="font-body-sm">{message}</span>
               </div>
             )}
-            {errorMsg && (
+            {errorMsg && !errorMsg.startsWith('Unauthorized:') && (
               <div className="bg-red-100 border border-red-300 text-red-800 p-4 rounded-xl flex items-center gap-3">
                 <span className="material-symbols-outlined">error</span>
                 <span className="font-body-sm">{errorMsg}</span>
@@ -2326,7 +2345,7 @@ function App() {
                             <textarea value={qNotes} onChange={(event) => setQNotes(event.target.value)} disabled={savingDocument || Boolean(txDocumentDraft?.documentId)} rows={2} className="mt-1 w-full rounded-lg border border-outline-variant p-3 outline-none focus:ring-1 focus:ring-secondary resize-none" />
                           </label>
 
-                          {errorMsg && (
+                          {errorMsg && !errorMsg.startsWith('Unauthorized:') && (
                             <div role="alert" className="mt-4 rounded-lg border border-error/30 bg-error/10 px-4 py-3 text-sm text-error">
                               {errorMsg}
                             </div>
@@ -2946,7 +2965,6 @@ function App() {
                             loadQuotations();
                             setQEditing(rec);
                             setQView("preview");
-                            setTimeout(() => setMessage(""), 3000);
                           } catch (err) {
                             console.error("Save error:", err);
                             setErrorMsg(err.response?.data?.error || "Failed to save. Please try again.");
@@ -2984,7 +3002,6 @@ function App() {
                                             setMessage("Deleted successfully");
                                             loadQuotations();
                                             setQView("list");
-                                            setTimeout(() => setMessage(""), 3000);
                                         })
                                         .catch(err => {
                                             console.error(err);
@@ -3582,7 +3599,6 @@ function App() {
                           setExpAmount('');
                           setExpDescription('');
                           loadExpenses();
-                          setTimeout(() => setMessage(''), 3000);
                         } catch (err) {
                           console.error(err);
                           setErrorMsg('Failed to save expense.');
@@ -3656,7 +3672,6 @@ function App() {
                                         await axios.delete(`/api/expenses/${exp.id}`);
                                         setMessage('Record deleted.');
                                         loadExpenses();
-                                        setTimeout(() => setMessage(''), 3000);
                                       } catch (err) {
                                         setErrorMsg('Failed to delete record.');
                                         setTimeout(() => setErrorMsg(''), 3000);
@@ -4625,7 +4640,6 @@ function App() {
                           price: numericPrice
                         });
                         setMessage('Product added successfully!');
-                        setTimeout(() => setMessage(''), 3000);
                         setShowAddProduct(false);
                         setNewProductName('');
                         setNewProductPrice('');
