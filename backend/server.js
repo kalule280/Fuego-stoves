@@ -812,7 +812,7 @@ app.post('/api/transaction', requireAuth, async (req, res) => {
                     SELECT
                         EXISTS (
                             SELECT 1 FROM quotations
-                            WHERE id = $5 AND branch_id = $1
+                            WHERE id = $4 AND branch_id = $1
                         ) AS document_exists,
                         COALESCE((
                             SELECT closing_stock
@@ -826,8 +826,8 @@ app.post('/api/transaction', requireAuth, async (req, res) => {
                     INSERT INTO daily_stove_inventory
                         (branch_id, record_date, stove_id, opening_stock, received_stock, sold_stock, damaged_stock, returned_stock, removed_stock, closing_stock)
                     SELECT
-                        $1, $2, $3, sale_setup.opening_stock, 0, $6, $7, $8, $9,
-                        COALESCE(sale_setup.opening_stock, 0) + $8 - $6 - $7 - $9
+                        $1, $2, $3, sale_setup.opening_stock, 0, $5, $6, $7, $8,
+                        COALESCE(sale_setup.opening_stock, 0) + $7 - $5 - $6 - $8
                     FROM sale_setup
                     WHERE sale_setup.document_exists
                     ON CONFLICT (branch_id, record_date, stove_id) DO UPDATE SET
@@ -846,13 +846,13 @@ app.post('/api/transaction', requireAuth, async (req, res) => {
                 transaction_insert AS (
                     INSERT INTO transactions
                         (id, branch_id, record_date, stove_id, type, qty, price, notes, created_by, staff_name, status, document_id)
-                    SELECT $10, $1, $2, $3, 'sale', $6, $11, $12, $13, $14, 'pending', $5
+                    SELECT $9, $1, $2, $3, 'sale', $5, $10, $11, $12, $13, 'pending', $4
                     FROM inventory_upsert
                     RETURNING id
                 )
                 SELECT document_exists FROM sale_setup
             `, [
-                branch_id, date, stove_id, true, document_id, qty, 0, 0, 0, txId,
+                branch_id, date, stove_id, document_id, qty, 0, 0, 0, txId,
                 price || 0, notes || '', req.user.id, staff_name || null
             ]);
 
