@@ -453,11 +453,15 @@ function App() {
         if (nextInventory.length > 0) {
           setSelectedStove(currentSelected => {
             if (currentSelected) {
-              const refreshed = nextInventory.find(s => s.stove_id === currentSelected.stove_id);
-              return refreshed || currentSelected;
+              const refreshed = nextInventory.find(
+                (stove) => Number(stove.stove_id) === Number(currentSelected.stove_id)
+              );
+              return refreshed || nextInventory[0];
             }
             return nextInventory[0];
           });
+        } else {
+          setSelectedStove(null);
         }
         
         const history = txRes.data.map(t => ({
@@ -1969,7 +1973,7 @@ function App() {
                             </div>
                           )}
                           {inventory.map((m) => {
-                            const isSelected = selectedStove && selectedStove.stove_id === m.stove_id;
+                            const isSelected = selectedStove && Number(selectedStove.stove_id) === Number(m.stove_id);
                             const closingStock = Number(m.closing_stock ?? m.opening_stock ?? 0);
                             const isLowStock = closingStock <= 5;
                             const displayName = m.name.replace(/\bMidium\b/i, 'Medium');
@@ -2065,12 +2069,15 @@ function App() {
                                     <>
                                       <div className="relative group">
                                         <input 
+                                          key={`${selectedStove.stove_id}-${selectedStove.name}`}
                                           type="text" 
                                           className="text-sm font-bold text-slate-900 dark:text-white bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md focus:border-blue-500 outline-none w-full px-2 py-1 transition-colors pr-6 shadow-sm"
                                           defaultValue={selectedStove.name.replace(/\bMidium\b/i, 'Medium')}
                                           onBlur={(e) => {
-                                            if (e.target.value !== selectedStove.name) {
-                                              handleStoveUpdate(selectedStove.stove_id, e.target.value, selectedStove.raw_price || selectedStove.price);
+                                            const nextName = e.target.value.trim();
+                                            const currentName = selectedStove.name.replace(/\bMidium\b/i, 'Medium');
+                                            if (nextName !== currentName) {
+                                              handleStoveUpdate(selectedStove.stove_id, nextName, selectedStove.raw_price || selectedStove.price);
                                             }
                                           }}
                                           title="Edit stove name"
